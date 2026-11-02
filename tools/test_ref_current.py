@@ -3,8 +3,7 @@ from pathlib import Path
 from dq_report import reports,parse,parse_trace,trace_reports
 from sensor_capture import parse_line
 import subprocess,os,json,hashlib,re,sys,binascii
-shadow_only=sys.argv[1:]==["--ref-shadow-only"]
-r=Path(__file__).resolve().parents[1];fw=r/'firmware/stm32f103';out=r/('build/ref_current_host' if shadow_only else 'build/ref_current_host');out.mkdir(parents=True,exist_ok=True)
+r=Path(__file__).resolve().parents[1];fw=r/'firmware/stm32f103';out=r/'build/ref_current_host';out.mkdir(parents=True,exist_ok=True)
 gcc=Path('D:/mingw64/bin/gcc.exe');env=os.environ.copy();env['PATH']=str(gcc.parent)+os.pathsep+env.get('PATH','')
 model=r/'tests/m1/pwm_model';inc=[flag for p in (out,model,fw/'board',fw/'app',r/'control_core') for flag in ('-I',str(p))]
 flags=['-O2','-g','-Wall','-Wextra','-Werror','-pedantic',*inc,'-DBOARD_DQ_CURRENT_LOOP=1','-DBOARD_ALIGNMENT_MODE=2']
@@ -22,7 +21,7 @@ inputs+=list((fw/'app').glob('*.h'))+list((fw/'board').glob('*.h'))+list((r/'con
 inputs.append(r/"tests/control_core/test_ref_shadow.c")
 hashes={p.relative_to(r).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip()
-evidence=dict(scope='REF shadow diagnostic only' if shadow_only else 'all DQ profiles',head=head,input_sha256=hashes,result='IN PROGRESS',hardware='NOT RUN',steps=steps)
+evidence=dict(scope='REF compensated zero-reference loop host only',head=head,input_sha256=hashes,result='IN PROGRESS',hardware='NOT RUN',steps=steps)
 previous=out/'evidence.json'
 if previous.exists():
  old=json.loads(previous.read_text())

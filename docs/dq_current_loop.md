@@ -403,7 +403,7 @@ Reset后仅打印SELECT提示：先松开PA12，短按并释放选择LOW225，�
 后续按用户要求，固定PWM诊断取消32次启动合成性能测试，READY仅要求配置和REF预计算有效；P1D0的bench如实为0，分析结果标记`not_run_by_design`，不代表计时通过。正常闭环仍要求32次启动测试。诊断实际动作的200us计算预算、采样期限、原始电流及STOP等既有检查不变，REF仍只记录对照、不接入PI。软件验证覆盖无启动测试仍能准备，以及真实动作超过200us仍停机；新版板端尚未运行，不能保证四点全部跑满。
 
 
-## REF反馈零参考实验（02-16-28）
+## REF反馈零参考实验（02-16-41）
 
 Keil默认BOARD_REF_CURRENT_LOOP=1、BOARD_DQ_VECTOR_DIAGNOSTIC=0，固定ADC250us。Reset自动采零，READY后PA12一次250ms零参考动作；不做合成启动benchmark，不周期发送M3B3。新模式FW1,DQ_REF_ZERO_10NF_HIGH250和CRC配置00040007。输入只来自ADC对应已经由下一自然UEV加载的UVW，不读取待装CCR冒充实际输出。PWM载波20kHz、RCR39，加载每1ms发生；500us只是写预装截止，非加载点。启动全低等待后900/900/900有效时为REF初态0基准，首个样本必须在起点500us内；样本缺失、代次失配或CCR未知均停机。
 
