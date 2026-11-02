@@ -43,9 +43,16 @@ static void dq_prepare(uint16_t angle=7453u)
     CHECK(active_ticks[0]==900u && active_ticks[1]==900u && active_ticks[2]==900u);
 #endif
 }
+static unsigned test_adc_phase_us(void) {
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    return boot_phase_us;
+#else
+    return 225u;
+#endif
+}
 static void dq_frame(uint32_t event,uint16_t u=2027u,uint16_t v=2028u,bool compute=true)
 {
-    now_us=event;natural_update();TIM1_UP_IRQHandler();now_us+=boot_phase_us+2u;sample(true,u,v);
+    now_us=event;natural_update();TIM1_UP_IRQHandler();now_us+=test_adc_phase_us()+2u;sample(true,u,v);
     if (compute) { current_loop_poll(); }
 }
 int main(int argc,char **argv)
@@ -86,7 +93,7 @@ int main(int argc,char **argv)
                     CHECK(active_ticks[0]==duty && active_ticks[1]==duty && active_ticks[2]==duty);
                 }
                 timer_tick(diag_trace_adc_phase()+2u);
-            } else { now_us+=boot_phase_us+2u; }
+            } else { now_us+=test_adc_phase_us()+2u; }
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
             if(status().state==MOTOR_RUNTIME_ACTIVE){
                 std::printf("REF_GATE %u %u\n",(unsigned)(sequence+1u),(unsigned)active_ticks[0]);
@@ -115,8 +122,8 @@ int main(int argc,char **argv)
     dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));dq_frame(action.started_us+1000u,2027u,2028u,false);
     dq_frame(action.started_us+2000u,2027u,2028u,false);CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed();
     // 原始诊断和更小运动包络；零指令不是硬件停机。
-    dq_prepare();now_us+=boot_phase_us+2u;sample(true,2156u,2028u);check_closed();
-    dq_prepare();now_us+=boot_phase_us+2u;fixed_count=(uint16_t)((fixed_count+256u)&16383u);sample();check_closed();
+    dq_prepare();now_us+=test_adc_phase_us()+2u;sample(true,2156u,2028u);check_closed();
+    dq_prepare();now_us+=test_adc_phase_us()+2u;fixed_count=(uint16_t)((fixed_count+256u)&16383u);sample();check_closed();
     dq_prepare();now_us+=3500u;motor_runtime_check_deadline(now_us);check_closed();
     // 配置失配、迟到、陈旧帧和无输出基准超预算不能授予新提交。
     reset();pwm_tim1.RCR.value=3u;CHECK(!board_output_is_ready());
@@ -125,14 +132,14 @@ int main(int argc,char **argv)
     CHECK(current_loop_timing_failed());capture_flow=true;command_enable_local_flow();automatic_steps(false,80u);
     CHECK(count_flow("P1F1,FAILED_CONTROL_TIMING")==1u && count_flow("P1F1,FAILED_ZERO_INVALID")==0u);
     CHECK(enables==0u);
-    dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=boot_phase_us+2u;sample(true,2027u,2028u);
+    dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=test_adc_phase_us()+2u;sample(true,2027u,2028u);
     now_us+=500u;current_loop_poll();CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed();
     // 真提交的Break/STOP/绝对期限交错；无额外使能，撤销后任何UEV不重开。
-    dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=boot_phase_us+2u;sample(true,2027u,2028u);
+    dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=test_adc_phase_us()+2u;sample(true,2027u,2028u);
     trace=true;access_count=0u;current_loop_poll();trace=false;unsigned accesses=access_count;CHECK(accesses>10u);
     motor_runtime_stop();check_closed();
     for (unsigned kind=2u;kind<=4u;++kind) for (unsigned at=1u;at<=accesses;++at) {
-        dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=boot_phase_us+2u;sample(true,2027u,2028u);
+        dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=test_adc_phase_us()+2u;sample(true,2027u,2028u);
         forced_deadline=action.requested_us+270000u;trace=true;access_count=0u;inject_kind=kind;inject_at=at;
         current_loop_poll();trace=false;if (kind==2u) { TIM1_BRK_IRQHandler(); }
         motor_runtime_stop();natural_update();TIM1_UP_IRQHandler();check_closed();CHECK(enables==1u);
@@ -165,7 +172,7 @@ int main(int argc,char **argv)
     std::fputs("DQ_VECTOR_OBSERVER_END\n",stderr);check_closed();
 #endif
     // 直接编译main USER3实际前台顺序，低优先任务耗时300us不阻碍先提交电流包。
-    dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=boot_phase_us+2u;sample(false,2027u,2028u);
+    dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));now_us+=test_adc_phase_us()+2u;sample(false,2027u,2028u);
     feedback_delay=300u;production_poll_iteration();feedback_delay=0u;
     CHECK(status().state==MOTOR_RUNTIME_ACTIVE);now_us=action.started_us+1000u;natural_update();TIM1_UP_IRQHandler();
     CHECK(status().state==MOTOR_RUNTIME_ACTIVE);motor_runtime_stop();check_closed();
