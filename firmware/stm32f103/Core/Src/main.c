@@ -1,5 +1,5 @@
 /* USER CODE BEGIN Header */
-/* Firmware version: 02-13-42 | 2026-11-02 13:42 Asia/Shanghai */
+/* Firmware version: 02-13-57 | 2026-11-02 13:57 Asia/Shanghai */
 /**
   ******************************************************************************
   * @file           : main.c
@@ -34,6 +34,7 @@
 #include "board_config.h"
 #include "telemetry.h"
 #include "command.h"
+#include "diag_trace.h"
   /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -65,6 +66,28 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+/* 仅无输出准备阶段调用；选择手势永不交给runtime的启动手势。 */
+static uint16_t select_adc_phase(void)
+{
+    static const char notice[]="FW1," BOARD_FIRMWARE_VERSION ",SELECT_PA12_SHORT_LOW225_LONG800MS_HIGH250_RELEASE\r\n";
+    bool sent=false, raw=(GPIOA->IDR & GPIO_PIN_12)==0u;
+    uint32_t changed=HAL_GetTick(), pressed_at=0u;
+    unsigned stage=0u;
+    for (;;) {
+        uint32_t now=HAL_GetTick();
+        (void)command_poll(board_get_time_us()); /* STOP保持可响应，不返回启动资格。 */
+        if(!sent && !board_serial_is_busy())sent=board_start_serial_write(notice,sizeof(notice)-1u);
+        bool down=(GPIOA->IDR & GPIO_PIN_12)==0u;
+        if(down!=raw){raw=down;changed=now;}
+        if(now-changed<20u)continue;
+        if(stage==0u && !raw)stage=1u; /* 复位时已按住必须先释放。 */
+        else if(stage==1u && raw){stage=2u;pressed_at=changed;}
+        else if(stage==2u && !raw)return changed-pressed_at>=800u ? 250u : 225u;
+    }
+}
+#endif
+
 
 /* USER CODE END 0 */
 
@@ -113,6 +136,9 @@ int main(void)
   bool ready = board_initialize_devices();
   motor_runtime_finish_boot(ready);
   if (!ready) { Error_Handler(); }
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+  diag_trace_set_adc_phase(select_adc_phase());
+#endif
   if (!board_start_sampling()) {
     motor_runtime_latch_fault(MOTOR_FAULT_INITIALIZATION);
   }
@@ -138,7 +164,11 @@ int main(void)
 #if BOARD_DQ_CURRENT_LOOP
         if (!current_loop_report_poll())
 #endif
-        { telemetry_poll_status(HAL_GetTick()); }
+        {
+#if !BOARD_DQ_VECTOR_DIAGNOSTIC
+            telemetry_poll_status(HAL_GetTick());
+#endif
+        }
     }
   }
   /* USER CODE END 3 */

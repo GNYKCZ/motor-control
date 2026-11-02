@@ -57,6 +57,7 @@ static void dq_frame(uint32_t event,uint16_t u=2027u,uint16_t v=2028u,bool compu
 }
 int main(int argc,char **argv)
 {
+    (void)&HAL_GetTick; (void)&telemetry_poll_status;
     (void)argc; (void)argv; /* 非诊断构建也保留同一测试入口。 */
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     /* 四点标定固定225us采样相位，横幅不再随相位重报；一次复位只给一次手势。 */
@@ -67,6 +68,14 @@ int main(int argc,char **argv)
     button_steps(true,512u);button_steps(false,30u);
     motor_action_t a;motor_log_snapshot_t l;CHECK(motor_runtime_read_reply(&l,&a));
     CHECK(enables==0u && a.id==0u);check_closed();
+#endif
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    reset(); /* STOP发生在相位选择/自动流程尚未启用时。 */
+    const char *select_stop="P1C1,00000002,02,1A67\r\n";
+    for(unsigned i=0;i<std::strlen(select_stop);i++)command_receive_byte((uint8_t)select_stop[i],now_us);
+    command_enable_local_flow();fixed_angle=true;
+    button_steps(false,600u);button_steps(true,25u);button_steps(false,25u);
+    CHECK(enables==0u);check_closed();
 #endif
     for (uint16_t angle : {0u,4096u,7453u,16000u}) {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC

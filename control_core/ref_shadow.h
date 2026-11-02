@@ -71,6 +71,19 @@ static inline bool ref_shadow_prepare(ref_shadow_kernel_t *k,ref_shadow_paramete
     return isfinite(k->end_bias)&&isfinite(k->aperture_bias)&&isfinite(k->amps_per_volt_u)&&isfinite(k->amps_per_volt_v);
 }
 
+/* 0.1mA记录量化：先截断再比较余数，避免float加0.5在半整数邻域二次舍入。
+ * 有界饱和保证转换安全；控制计算不用该记录值。 */
+static inline int16_t ref_shadow_record(float amps)
+{
+    float x=amps*10000.0f;
+    if(!(x>=-32768.0f && x<=32767.0f))return x<0 ? INT16_MIN : INT16_MAX;
+    int32_t n=(int32_t)x;
+    float remainder=x-(float)n;
+    if(remainder>=0.5f)++n;
+    else if(remainder<=-0.5f)--n;
+    return (int16_t)n;
+}
+
 /* 由已经生效的三路CCR与本次ADC孔径选定kernel，每1ms只需乘加。 */
 static inline void ref_shadow_step(const ref_shadow_kernel_t *k,float *state,float *u_A,float *v_A)
 {

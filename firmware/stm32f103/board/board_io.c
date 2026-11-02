@@ -107,7 +107,8 @@ bool board_start_sampling(void)
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     /* 输出禁止且ADC未启动时，PA12释放选225us，按住选250us；
      * 使一次动作内只有占空比这一个自变量。 */
-    uint16_t phase_us=(GPIOA->IDR & GPIO_PIN_12) ? 225u : 250u;
+    uint16_t phase_us=diag_trace_adc_phase();
+    if(phase_us!=225u && phase_us!=250u)return false;
     if ((TIM2->CR1 & TIM_CR1_CEN) || (TIM1->BDTR & TIM_BDTR_MOE)) { return false; }
     TIM2->CCR2=phase_us;
     TIM2->EGR=TIM_EGR_UG; /* ADC未启动，装载预置CCR2。 */

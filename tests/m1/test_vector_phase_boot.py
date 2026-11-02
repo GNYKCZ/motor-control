@@ -23,6 +23,7 @@ struct {unsigned SR;} adc1,adc2;
 static int hadc1,hadc2,order;
 static unsigned phase,expected;
 static void board_disable_output(void){a.BDTR=0;}
+static uint16_t diag_trace_adc_phase(void){return expected;}
 static void diag_trace_set_adc_phase(uint16_t x){assert(order==0);phase=x;}
 static int HAL_ADCEx_InjectedStart(int *x){
  assert(x==&hadc2 && order==0 && phase==expected && b.CCR2==expected);
@@ -50,3 +51,42 @@ exe=out/'phase_boot.exe'
 subprocess.run([str(gcc),'-std=c11','-Wall','-Wextra','-Werror',str(path),'-o',str(exe)],check=True,env=env)
 subprocess.run([str(exe)],check=True,env=env)
 print('PASS production boot phase: reset selection 225/250us, ADC armed only after preload, running re-start rejected')
+
+# 同一生产选择函数，模拟毫秒计数和按键，command_poll必须持续服务。
+main=(root/'firmware/stm32f103/Core/Src/main.c').read_text(encoding='utf8')
+selection=main.split('static uint16_t select_adc_phase(void)',1)[1].split('\n}\n',1)[0]
+selection_fixture=r'''
+#include <stdint.h>
+#include <stdbool.h>
+#include <assert.h>
+#define BOARD_FIRMWARE_VERSION "test"
+#define GPIO_PIN_12 4096u
+static struct {unsigned IDR;} gpio;
+#define GPIOA (&gpio)
+static unsigned tick,hold,polls,notice;
+static unsigned HAL_GetTick(void){
+ unsigned t=tick++;
+ /* starts pressed, release 100ms, selected press at200ms, then release */
+ gpio.IDR=(t<100u || (t>=200u && t<200u+hold)) ? 0u:4096u;
+ return t;
+}
+static unsigned board_get_time_us(void){return tick*1000;}
+static bool command_poll(unsigned us){(void)us;++polls;return false;}
+static bool board_serial_is_busy(void){return false;}
+static bool board_start_serial_write(const char*p,unsigned n){(void)p;(void)n;++notice;return true;}
+static uint16_t select_adc_phase(void)
+'''+selection+r'''
+}
+int main(void){
+ for(unsigned k=0;k<3;k++){
+  tick=polls=notice=0;gpio.IDR=0;hold=k==0 ? 40u : (k==1 ? 799u:800u);
+  assert(select_adc_phase()==(hold>=800u ? 250u:225u));
+  assert(polls>hold && notice==1u);
+ }
+}
+'''
+path=out/'phase_select.c';path.write_text(selection_fixture,encoding='utf8')
+exe=out/'phase_select.exe'
+subprocess.run([str(gcc),'-std=c11','-Wall','-Wextra','-Werror',str(path),'-o',str(exe)],check=True,env=env)
+subprocess.run([str(exe)],check=True,env=env)
+print('PASS production PA12 choice: initial press ignored, 40/799ms LOW, 800ms HIGH; foreground commands serviced')

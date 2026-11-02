@@ -148,7 +148,7 @@ void command_receive_byte(uint8_t byte, uint32_t now_us)
         else if (rx_crc!=rx_received_crc) { result=REPLY_CRC; }
         else {
             /* STOP在完整CRC正确时先执行；即使序号重复/过期、邮箱满、TX忙也不能等待回执。 */
-            if (rx_code==REQUEST_STOP) { motor_runtime_stop(); if (flow_enabled) { flow_cancelled=true; } }
+            if (rx_code==REQUEST_STOP) { motor_runtime_stop(); flow_cancelled=true; /* 准备选择期间的STOP也不得在随后启用流程时丢失。 */ }
             uint32_t advance=rx_sequence-last_sequence;
             if (have_sequence && (advance==0u || advance>=0x80000000u)) { result=REPLY_SEQUENCE; }
             else {

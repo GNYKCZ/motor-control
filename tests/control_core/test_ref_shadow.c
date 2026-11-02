@@ -4,6 +4,12 @@
 #include <stdio.h>
 int main(void)
 {
+    /* 每个半整数边界及两侧相邻float；oracle用原lroundf。 */
+    for(int n=-32000;n<32000;n++){
+        float a=((float)n+0.5f)/10000.0f;
+        float values[]={a,nextafterf(a,-INFINITY),nextafterf(a,INFINITY)};
+        for(unsigned j=0;j<3;j++)assert(ref_shadow_record(values[j])==lroundf(values[j]*10000.0f));
+    }
     const double capacitances[]={1e-9,1e-8,1e-6};
     for(unsigned cap=0;cap<3;cap++)for(unsigned phase=225;phase<=250;phase+=25){
         ref_shadow_parameters_t p={10000,10000,1020000,1020000,capacitances[cap],12,1,0.97};

@@ -45,9 +45,9 @@ static shadow_point_t make_shadow(unsigned j,float *history,float u,float v)
 {
     float du,dv;
     ref_shadow_step(&shadow_kernel[diag_trace_adc_phase()==250u ? 1u : 0u][j],history,&du,&dv);
-    return (shadow_point_t){shadow_duties[j],(int16_t)lroundf(du*10000.0f),
-        (int16_t)lroundf(dv*10000.0f),(int16_t)lroundf((u-du)*10000.0f),
-        (int16_t)lroundf((v-dv)*10000.0f)};
+    return (shadow_point_t){shadow_duties[j],ref_shadow_record(du),
+        ref_shadow_record(dv),ref_shadow_record(u-du),
+        ref_shadow_record(v-dv)};
 }
 #endif
 static char line[208];
