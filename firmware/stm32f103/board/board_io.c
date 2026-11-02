@@ -102,6 +102,9 @@ bool board_initialize_devices(void)
 bool board_start_sampling(void)
 {
     board_disable_output();
+#if BOARD_REF_CURRENT_LOOP
+    TIM2->CCR2=250u;TIM2->EGR=TIM_EGR_UG;
+#endif
     /* 在ADC/触发启动前重装PSC/ARR/RCR和计数方向，排除HAL初始化UG残留相位。
      * 此UG仅初始化使用，所有运行期PWM事务仍不允许UG。 */
 #if BOARD_DQ_VECTOR_DIAGNOSTIC

@@ -26,12 +26,17 @@ def parse(raw):
         raise ValueError('DQ frame format')
     parts=raw[:-2].split(b',');keys=HEADER if parts[0]==b'P1D0' else (TRIP if parts[0]==b'P1E1' else POINT)
     if parts[0]==b'P1D1' and len(parts)==14:keys=POINT[:12]
+    live=parts[0]==b'P1D1' and len(parts)==len(POINT)+9
+    if live:keys=POINT+'ccr_u ccr_v ccr_w ref_u_0p1mA ref_v_0p1mA candidate_u_0p1mA candidate_v_0p1mA'.split()
     shadow=parts[0]==b'P1D1' and len(parts)==len(POINT)+7
     if shadow:keys=POINT+'applied_ccr ref_u_0p1mA ref_v_0p1mA candidate_u_0p1mA candidate_v_0p1mA'.split()
     if len(parts)!=len(keys)+2 or binascii.crc_hqx(raw[:-6],0xffff)!=int(parts[-1],16):raise ValueError('DQ width/CRC')
     result=dict(zip(keys,[int(p,16) for p in parts[1:-1]]));result['format']=parts[0].decode()
     for key in (('ref',) if result['format']=='P1D0' else (('detail',) if result['format']=='P1E1' else ('reference','id','iq','vd','vq'))):
         result[key]=signed(result[key])
+    if live:
+        for key in keys[-4:]:result[key]=signed(result[key])
+        result['refmode']='feedback_assumed_10nF'
     if shadow:
         for key in keys[-4:]:result[key]=signed(result[key])
         result['refmode']='shadow'
@@ -67,7 +72,16 @@ def analyze(header,points):
 def finish_block(header,points,trip):
     refmode={0x40004:'shadow_assumed_1nF',0x40005:'shadow_assumed_10nF',0x40006:'shadow_assumed_10nF'}.get(header['cfg'])
     if refmode and any(p.get('refmode')!='shadow' for p in points):raise ValueError('missing REF shadow fields')
-    if not refmode and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
+    if not refmode and header['cfg']!=0x40007 and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
+    if header['cfg']==0x40007:
+        if any(p.get('refmode')!='feedback_assumed_10nF' for p in points):raise ValueError('missing REF feedback fields')
+        if len(points)!=header['count']:raise ValueError('REF feedback count')
+        for i,p in enumerate(points):
+            if p['index']!=i or any(not 848<=p[k]<=952 for k in ('ccr_u','ccr_v','ccr_w')):raise ValueError('REF feedback ordering/CCR')
+            if p['compute']>200 or not 740<=p['latency']<=810:raise ValueError('REF feedback timing')
+        return dict(status='FAULT' if header['fault'] else 'REF_FEEDBACK_CAPTURE',accepted=False,
+                    configuration=header,points=points,first_trip=trip,refmode='feedback_assumed_10nF',
+                    absolute_current_verified=False,startup_benchmark='not_run_by_design')
     if header['fault'] or header['reason'] in (5,6):
         names={1:'raw_u',2:'raw_v',3:'inferred_w',4:'adc_endpoint',5:'sequence',6:'movement',7:'id',8:'iq',9:'q_tracking'}
         return dict(status='FAULT' if header['fault'] else 'STOPPED',accepted=False,configuration=header,refmode=refmode,

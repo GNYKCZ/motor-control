@@ -26,6 +26,10 @@ uint16_t board_ref_active_duty(uint32_t id)
     return shadow_loaded;
 }
 #endif
+#if BOARD_REF_CURRENT_LOOP
+static board_pwm_ticks_t ref_loaded,ref_pending;
+static bool ref_loaded_valid;
+#endif
 static unsigned pending_phase; /**< 0无请求，1等零值UEV，4等单U励磁UEV，6等标定点写入UEV；旧模式2等共同低窗、3等点提交。 */
 static bool deadline_clock_ready;
 static bool output_was_enabled; /**< 本代次是否真正开过MOE；Break会由硬件清位，不能用实时MOE判断停机阶段。 */
@@ -125,6 +129,9 @@ void board_disable_output(void)
     output_was_enabled=false;
     stop_snapshot_needed=false;
     TIM1->BDTR &= ~TIM_BDTR_MOE;
+#if BOARD_REF_CURRENT_LOOP
+    ref_loaded_valid=false;
+#endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     shadow_waiting=false;shadow_loaded=UINT16_MAX;
 #endif
@@ -251,6 +258,9 @@ void TIM1_UP_IRQHandler(void)
         if(shadow_waiting){shadow_loaded=shadow_preloaded;shadow_waiting=false;}
 #endif
         if (pending_phase==5u) {
+#if BOARD_REF_CURRENT_LOOP
+            ref_loaded=ref_pending;ref_loaded_valid=true;
+#endif
             uint32_t event=0u;
             if (!board_get_update_time_us(&event) || !board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)
                 || !motor_runtime_current_is_active(pending_generation) || event-pending_sample_us<740u
@@ -314,6 +324,9 @@ void TIM1_UP_IRQHandler(void)
                 } else {
                     pending_phase=0u;
                     motor_runtime_record_gate(true,event_us); /* 实际励磁UEV时标，而非迟到IRQ时刻。 */
+#if BOARD_REF_CURRENT_LOOP
+                    ref_loaded.u=ref_loaded.v=ref_loaded.w=900u;ref_loaded.margin_ticks=144u;ref_loaded_valid=true;
+#endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
                     shadow_loaded=BOARD_DQ_CAL_DUTY_0;
 #endif
@@ -433,6 +446,16 @@ void TIM3_IRQHandler(void)
 }
 
 #if BOARD_DQ_CURRENT_LOOP
+bool board_ref_current_ticks(uint32_t id,board_pwm_ticks_t *ticks)
+{
+#if BOARD_REF_CURRENT_LOOP
+    if(!ticks || !ref_loaded_valid || id!=pending_generation || !(TIM1->BDTR & TIM_BDTR_MOE)
+        || (pending_phase==5u && (TIM1->SR & TIM_SR_UIF)))return false;
+    *ticks=ref_loaded;return true;
+#else
+    (void)id;(void)ticks;return false;
+#endif
+}
 bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t sequence,uint32_t sample_us)
 {
     uint32_t event=0u;uint32_t began=board_get_time_us_locked();
@@ -447,6 +470,9 @@ bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t s
     TIM1->CCR1=ticks.u;TIM1->CCR2=ticks.v;TIM1->CCR3=ticks.w;
     if ((TIM1->SR & TIM_SR_UIF) || board_get_time_us_locked()-began>20u
         || !board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)) { board_disable_output();return false; }
+#if BOARD_REF_CURRENT_LOOP
+    ref_pending=ticks;
+#endif
     pending_current_sequence=sequence;pending_sample_us=sample_us;pending_phase=5u;TIM1->DIER |= TIM_DIER_UIE;
     return true;
 }

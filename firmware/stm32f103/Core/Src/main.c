@@ -174,7 +174,7 @@ int main(void)
         if (!current_loop_report_poll())
 #endif
         {
-#if !BOARD_DQ_VECTOR_DIAGNOSTIC
+#if !BOARD_DQ_VECTOR_DIAGNOSTIC && !BOARD_REF_CURRENT_LOOP
             telemetry_poll_status(HAL_GetTick());
 #endif
         }

@@ -14,20 +14,25 @@
 #define BOARD_DQ_CURRENT_LOOP 0
 #endif
 #endif
-/* 当前交付为用户确认的固定零矢量诊断；历史host闭环回归显式/默认关闭此模式。 */
 #ifndef BOARD_DQ_VECTOR_DIAGNOSTIC
-#if defined(__arm__) || defined(__ARM_ARCH)
-#define BOARD_DQ_VECTOR_DIAGNOSTIC 1
-#else
 #define BOARD_DQ_VECTOR_DIAGNOSTIC 0
 #endif
+#ifndef BOARD_REF_CURRENT_LOOP
+#if defined(__arm__) || defined(__ARM_ARCH)
+#define BOARD_REF_CURRENT_LOOP (BOARD_DQ_CURRENT_LOOP && !BOARD_DQ_VECTOR_DIAGNOSTIC)
+#else
+#define BOARD_REF_CURRENT_LOOP 0
 #endif
-#define BOARD_DQ_PROFILE_ID (BOARD_DQ_VECTOR_DIAGNOSTIC ? 0x00040005u : 0x00040001u)
+#endif
+#define BOARD_DQ_PROFILE_ID (BOARD_DQ_VECTOR_DIAGNOSTIC ? 0x00040005u : (BOARD_REF_CURRENT_LOOP ? 0x00040007u : 0x00040001u))
 #ifndef BOARD_DQ_REFERENCE_MA
 #define BOARD_DQ_REFERENCE_MA 0
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_REFERENCE_MA != 0)
 #error "Fixed zero-vector diagnosis requires DQ infrastructure and zero reference"
+#endif
+#if BOARD_REF_CURRENT_LOOP && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_VECTOR_DIAGNOSTIC || BOARD_DQ_REFERENCE_MA != 0)
+#error "REF feedback requires DQ infrastructure, no vector diagnostic and zero reference"
 #endif
 #if BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 40 && BOARD_DQ_REFERENCE_MA != -40
 #error "Only zero or separately arranged +/-40mA fixed experiments are supported"
@@ -74,10 +79,6 @@
 #endif
 #define BOARD_SEQUENCE_POINTS (BOARD_SINGLE_U ? 1u : (BOARD_ALIGNMENT_MODE ? 2u : 7u))
 #define BOARD_SEQUENCE_LIMIT_US (BOARD_ALIGNMENT_MODE ? 420000u : 1420000u)
-/* 相线采样在50%零矢量下的共模偏移：主线固件实测U/V各约60/59mA（Issue #26）。
- * 固定补偿只扣零矢量点，不随占空比变化，避免“补偿量与duty互推”的正反馈。
- * 诊断构建不补偿，继续暴露原始偏移；保护判据始终读raw_current计数。 */
-#define BOARD_CURRENT_CM_OFFSET_A 0.0615f
 #ifndef BOARD_SCAN_DIRECTION
 #define BOARD_SCAN_DIRECTION 1 /**< 编译期方向，反向构建显式设-1；串口不可改变。 */
 #endif

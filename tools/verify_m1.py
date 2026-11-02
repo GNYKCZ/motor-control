@@ -83,7 +83,10 @@ def main():
             preprocess.append(argument)
         macros = subprocess.check_output(preprocess + ["-dM", "-E"], cwd=firmware, text=True)
         diagnostic = re.search(r"^#define BOARD_DQ_VECTOR_DIAGNOSTIC 1$", macros, re.M) is not None
-        log_entries = ["current_loop_report_poll", "diag_trace_report_poll"] if diagnostic else ["motor_runtime_read_log", "telemetry_poll_status"]
+        ref_feedback = re.search(r"^#define BOARD_REF_CURRENT_LOOP \(BOARD_DQ_CURRENT_LOOP && !BOARD_DQ_VECTOR_DIAGNOSTIC\)$", macros, re.M) is not None and not diagnostic and re.search(r"^#define BOARD_DQ_CURRENT_LOOP 1$", macros, re.M) is not None
+        ref_feedback = ref_feedback or re.search(r"^#define BOARD_REF_CURRENT_LOOP 1$", macros, re.M) is not None
+        log_entries = (["current_loop_report_poll", "diag_trace_report_poll"] if diagnostic else
+                       (["current_loop_report_poll", "board_ref_current_ticks"] if ref_feedback else ["motor_runtime_read_log", "telemetry_poll_status"]))
         for name in log_entries + ["SystemClock_Config", "MX_GPIO_Init", "MX_DMA_Init", "MX_ADC1_Init", "MX_ADC2_Init",
                      "MX_SPI1_Init", "MX_TIM1_Init", "MX_TIM2_Init", "MX_TIM3_Init", "MX_TIM4_Init", "MX_USART2_UART_Init",
                      "sensor_offset_add", "feedback_step", "feedback_init_spaced",
