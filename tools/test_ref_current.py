@@ -12,6 +12,14 @@ def loop_header(source):
  body=source.split('/* USER CODE BEGIN 3 */',1)[1].split('/* USER CODE END 3 */',1)[0]
  body=body.rsplit('}',1)[0] # USER3包含while的右括号，提取单轮主体。
  return 'static void production_poll_iteration(void) {\n'+body+'\n}\n'
+board_source=(fw/'board/board_io.c').read_text(encoding='utf8')
+assert 'HAL_NVIC_SetPriority(PendSV_IRQn,2u,0u)' in board_source
+main_source=(fw/'Core/Src/main.c').read_text(encoding='utf8')
+assert '#if BOARD_DQ_CURRENT_LOOP && !BOARD_REF_CURRENT_LOOP\n    current_loop_poll();' in main_source
+a=board_source.index('void PendSV_Handler(void)');b=board_source.index('\n',a)
+(out/'ref_control_irq.h').write_text(board_source[a:b]+'\n',encoding='utf8')
+a=board_source.index('void ADC1_2_IRQHandler(void)');b=board_source.index('/** TIM2 每个',a)
+(out/'ref_adc_irq.h').write_text(board_source[a:b],encoding='utf8')
 (out/'dq_production_loop.h').write_text(loop_header((fw/'Core/Src/main.c').read_text(encoding='utf-8')),encoding='utf-8')
 old_main=subprocess.check_output(['git','show','ca5bf7a206c63e75685a6624cec80428922412f9:firmware/stm32f103/Core/Src/main.c'],cwd=r,text=True)
 (out/'dq_production_loop_old.h').write_text(loop_header(old_main),encoding='utf-8')
@@ -71,6 +79,7 @@ update_test.write_text("""#include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <assert.h>
+#define BOARD_REF_CURRENT_LOOP 1
 static unsigned ri,ti;static uint32_t times[2],counts[2];
 struct C {operator uint32_t(){return counts[ri++];}};
 struct T {C CNT;}timer;
@@ -78,7 +87,7 @@ struct T {C CNT;}timer;
 static uint32_t board_get_time_us_locked(){return times[ti++];}
 """+update_func+"""int main(){uint32_t event;
  for(unsigned mode=0;mode<4;mode++){
- ri=ti=0;times[0]=1000;times[1]=mode==1?1003:1001;counts[0]=250;counts[1]=mode==2?249:(mode==3?501:250);
+ ri=ti=0;times[0]=1000;times[1]=mode==1?1003:1001;counts[0]=250;counts[1]=mode==2?249:(mode==3?1000:250);
  assert(board_get_update_time_us(&event)==(mode==0));
  if(mode)assert(board_update_reject_detail()==(mode<<24|counts[1]));else assert(event==750);
  }}
@@ -103,11 +112,11 @@ for reference,vector in ((0,0),):
  exe=out/(tag+'.exe');run([*cpp,r/'tests/m1/test_ref_current.cpp',board,*objects,'-Wl,--wrap=motor_runtime_poll_feedback','-Wl,--wrap=current_control_step_phase14','-lm','-o',exe])
  text=run([exe]);print(text)
  device_frames=[f.rstrip(b'\r\n')+b'\r\n' for f in re.findall(rb'P1K1,[0-9A-F,]+\r?\n',text.encode())]
- assert [parse_device(f)['reason'] for f in device_frames]==[6,12]
- assert parse_device(device_frames[0])['detail']>>24==3
+ assert [parse_device(f)['reason'] for f in device_frames]==[8,11]
+
  # 首失败帧先于对应动作头；两个Reset串联不能把旧原因带入成功动作。
  nominal=text.encode().split(b'P1K1,',1)[0]
- assert reports(device_frames[0]+nominal)[0]['device_failure']['reason']==6
+ assert reports(device_frames[0]+nominal)[0]['device_failure']['reason']==8
  joined=reports(device_frames[0]+nominal+nominal)
  assert 'device_failure' in joined[0] and 'device_failure' not in joined[1]
  for f in device_frames:assert parse_line(f)['format']=='P1K1'

@@ -8,13 +8,34 @@ extern "C" {
 #define main inherited_gate_main
 #include "test_pwm_gate.cpp"
 #undef main
+static bool control_pending;
+extern "C" void board_request_current_irq(void){control_pending=true;}
+#include "ref_control_irq.h"
+static void run_current_irq(){if(control_pending){control_pending=false;PendSV_Handler();}}
+struct RefAdc {uint32_t SR,JDR1;};static RefAdc ref_adc1,ref_adc2;
+#define ADC1 (&ref_adc1)
+#define ADC2 (&ref_adc2)
+#define ADC_SR_JEOC 4u
+#define ADC_SR_JSTRT 8u
+#define GPIO_PIN_4 16u
+#define sample_sequence sequence
+static board_encoder_frame_t completed_encoder;
+static unsigned sampling_phase_frames;static bool sampling_phase_failed;
+static bool sampling_phase_is_valid(){return true;}
+#include "ref_adc_irq.h"
+#undef sample_sequence
+static void adc_sample(uint16_t u=2027u,uint16_t v=2028u){
+ completed_encoder={};completed_encoder.sequence=sequence+1u;completed_encoder.raw_angle_count=fixed_count;
+ completed_encoder.read_started_us=now_us-50u;completed_encoder.read_completed_us=now_us-28u;completed_encoder.is_valid=true;
+ ADC1->SR=ADC2->SR=ADC_SR_JEOC;ADC1->JDR1=u;ADC2->JDR1=v;ADC1_2_IRQHandler();
+}
 static void dq_arm(uint16_t angle=7453u,bool break_before_release=false)
 {
     reset();fixed_angle=true;
     while (fixed_count!=angle) {
         unsigned delta=(unsigned)angle-fixed_count;fixed_count=(uint16_t)(fixed_count+(delta>16u ? 16u : delta));button_steps(false,1u);
     }
-    for (unsigned i=0u;i<32u;++i) { current_loop_poll(); }
+    for (unsigned i=0u;i<32u;++i) { run_current_irq(); }
     CHECK(current_loop_is_ready());
     button_steps(false,300u);CHECK(motor_runtime_restart_zero());button_steps(false,512u);
     button_steps(true,21u);
@@ -43,15 +64,20 @@ static unsigned test_adc_phase_us(void) {
 static void dq_frame(uint32_t event,uint16_t u=2027u,uint16_t v=2028u,bool compute=true)
 {
     now_us=event;natural_update();TIM1_UP_IRQHandler();now_us+=test_adc_phase_us()+2u;sample(true,u,v);
-    if (compute) { current_loop_poll(); }
+    if (compute) { run_current_irq(); }
 }
 
 extern "C" void __real_motor_runtime_poll_feedback(void);
-extern "C" void __wrap_motor_runtime_poll_feedback(void){__real_motor_runtime_poll_feedback();}
+static bool interrupt_main;
+extern "C" void __wrap_motor_runtime_poll_feedback(void){
+ if(interrupt_main){interrupt_main=false;adc_sample();CHECK(control_pending);run_current_irq();CHECK(!control_pending);}
+ __real_motor_runtime_poll_feedback();
+}
 extern "C" bool __real_current_control_step_phase14(current_control_state_t*,current_control_config_t,current_control_input_t,unsigned,current_control_output_t*);
-static uint32_t injected_core_us;
+static uint32_t injected_core_us;static bool stop_during_core;
 extern "C" bool __wrap_current_control_step_phase14(current_control_state_t *st,current_control_config_t c,current_control_input_t x,unsigned phase,current_control_output_t *y){
- bool ok=__real_current_control_step_phase14(st,c,x,phase,y);now_us+=injected_core_us;return ok;
+ bool ok=__real_current_control_step_phase14(st,c,x,phase,y);now_us+=injected_core_us;
+ if(stop_during_core){stop_during_core=false;motor_runtime_stop();}return ok;
 }
 int main(){ (void)&dq_frame;
  dq_prepare();motor_log_snapshot_t log;motor_action_t action;
@@ -70,12 +96,12 @@ int main(){ (void)&dq_frame;
    if(j>=10000 && j<10025)measured+=mid/25;
    ref+=(drive-mid)*.025/tau;
   }
-  timer_tick(252u);sample(true,(uint16_t)std::lround(2027+measured/.0008056640625),(uint16_t)std::lround(2028+measured/.0008056640625));
-  current_loop_poll();
+  timer_tick(252u);adc_sample((uint16_t)std::lround(2027+measured/.0008056640625),(uint16_t)std::lround(2028+measured/.0008056640625));
+  run_current_irq();motor_runtime_poll_feedback();
   CHECK(status().state==MOTOR_RUNTIME_ACTIVE);
  }
  timer_tick(start+250000u-now_us);natural_update();TIM1_UP_IRQHandler();
- timer_tick(252u);sample(true,2027,2028);CHECK(status().state!=MOTOR_RUNTIME_ACTIVE);
+ timer_tick(252u);adc_sample(2027,2028);CHECK(status().state!=MOTOR_RUNTIME_ACTIVE);
  (void)different;check_closed();
  capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;
  for(unsigned i=0;i<flow_count;i++)std::fputs(flow_lines[i],stdout);
@@ -84,40 +110,42 @@ int main(){ (void)&dq_frame;
  for(unsigned j=0;j<30;j++){
   if(j){timer_tick(e+j*1000u-now_us);natural_update();TIM1_UP_IRQHandler();}
   uint16_t before_u=active_ticks[0],before_v=active_ticks[1],before_w=active_ticks[2];
-  timer_tick(252u);sample(true,2110u,2098u);current_loop_poll();CHECK(status().state==MOTOR_RUNTIME_ACTIVE);
+  timer_tick(252u);adc_sample(2110u,2098u);run_current_irq();motor_runtime_poll_feedback();CHECK(status().state==MOTOR_RUNTIME_ACTIVE);
   CHECK(before_u==active_ticks[0] && before_v==active_ticks[1] && before_w==active_ticks[2]); /* 未过UEV，预装不生效。 */
  }
  timer_tick(e+30000u-now_us);natural_update();TIM1_UP_IRQHandler();
  CHECK(active_ticks[0]!=active_ticks[1] || active_ticks[1]!=active_ticks[2]);
  motor_runtime_stop();check_closed();
  dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
- timer_tick(252u);sample(true,2100,2100);injected_core_us=201u;current_loop_poll();injected_core_us=0u;
+ timer_tick(252u);adc_sample(2100,2100);injected_core_us=201u;run_current_irq();injected_core_us=0u;
  CHECK(status().state==MOTOR_RUNTIME_ACTIVE); /* 201us本身不再拒绝；此时距UEV453us，仍可按500us期限提交。 */
  motor_runtime_stop();check_closed();
- dq_prepare();timer_tick(252u);sample(true,2100,2100);injected_core_us=451u;current_loop_poll();injected_core_us=0u;
- CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed(); /* 真实源年龄450us门限保持。 */
+ dq_prepare();timer_tick(252u);adc_sample(2100,2100);injected_core_us=451u;run_current_irq();injected_core_us=0u;
+ CHECK(status().state==MOTOR_RUNTIME_ACTIVE);motor_runtime_stop();check_closed();
  dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
- timer_tick(252u);sample(true,2027,2028);
- /* 真实board_submit在自然UEV后501us拒绝，不能靠compute记录掩盖迟到。 */
- mask=1u;uint32_t active_generation=0u;for(uint32_t k=1u;k<100u;k++)if(motor_runtime_current_is_active(k))active_generation=k;
- CHECK(active_generation!=0u);
- motor_log_snapshot_t snap;CHECK(motor_runtime_read_reply(&snap,&action));CHECK(motor_runtime_current_sample_matches(active_generation,snap.sequence,snap.completed_us));
- mask=0u;timer_tick(249u);mask=1u;
- CHECK(!board_submit_current(board_pwm_ticks_t{900u,900u,900u,144u},active_generation,snap.sequence,snap.completed_us));
- mask=0u;check_closed();
- motor_runtime_stop();current_loop_abort();current_loop_device_failure(99u,99u,99u,99u); /* abort和后续失败都不能覆盖首次。 */
- capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;
- CHECK(count_flow("P1K1,")==1u);
+ timer_tick(252u);adc_sample(2027,2028);
+ /* 同一采样周期内601us仍可提交；下一UEV才生效。 */
+ timer_tick(349u);run_current_irq();CHECK(status().state==MOTOR_RUNTIME_ACTIVE);motor_runtime_stop();check_closed();
+ dq_prepare();timer_tick(252u);adc_sample();timer_tick(748u);natural_update();
+ run_current_irq();CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed();
+ capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;CHECK(count_flow("P1K1,")==1u);
  for(unsigned k=0;k<flow_count;k++)if(!std::strncmp(flow_lines[k],"P1K1,",5u)){
-  CHECK(!std::strncmp(flow_lines[k],"P1K1,00040007,00000006,",23u));std::fputs(flow_lines[k],stderr);
+  CHECK(!std::strncmp(flow_lines[k],"P1K1,00040007,00000008,",23u));std::fputs(flow_lines[k],stderr);
  }
- CHECK(!current_loop_report_poll());
- dq_prepare();timer_tick(252u);sample(true,2027,2028);ccr_write_delay=21u;current_loop_poll();ccr_write_delay=0u;
+ dq_prepare();timer_tick(252u);adc_sample();ccr_write_delay=21u;run_current_irq();ccr_write_delay=0u;
+ CHECK(status().state==MOTOR_RUNTIME_ACTIVE);motor_runtime_stop();check_closed(); /* 21us不再是人工停机线。 */
+ dq_prepare();timer_tick(252u);adc_sample();injected_core_us=451u;run_current_irq();injected_core_us=0u;
+ CHECK(status().state==MOTOR_RUNTIME_ACTIVE);motor_runtime_stop();check_closed(); /* 原450us亦不再拒绝同周期样本。 */
+ dq_prepare();timer_tick(252u);interrupt_main=true;motor_runtime_poll_feedback();
+ CHECK(status().state==MOTOR_RUNTIME_ACTIVE && !control_pending);motor_runtime_stop();check_closed();
+ dq_prepare();timer_tick(252u);adc_sample();stop_during_core=true;run_current_irq();CHECK(status().state!=MOTOR_RUNTIME_ACTIVE);check_closed();
+ dq_prepare();timer_tick(252u);adc_sample();run_current_irq();timer_tick(3001u);
+ CHECK(status().state==MOTOR_RUNTIME_FAULT && (status().fault_flags&MOTOR_FAULT_SAMPLE));check_closed();
+ dq_prepare();timer_tick(252u);adc_sample();ccr_cross_update=true;run_current_irq();
  CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed();
  capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;
- CHECK(count_flow("P1K1,")==1u);
  for(unsigned k=0;k<flow_count;k++)if(!std::strncmp(flow_lines[k],"P1K1,",5u)){
-  CHECK(!std::strncmp(flow_lines[k],"P1K1,00040007,0000000C,",23u));std::fputs(flow_lines[k],stderr);
+  CHECK(!std::strncmp(flow_lines[k],"P1K1,00040007,0000000B,",23u));std::fputs(flow_lines[k],stderr);
  }
  reset();capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;CHECK(count_flow("P1K1,")==0u);
  puts("PASS REF zero loop: independent 25ns REF injection, unequal UVW, 250ms deadline");

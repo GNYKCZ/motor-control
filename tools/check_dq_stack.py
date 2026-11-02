@@ -10,13 +10,15 @@ cmd=[str(bin_dir/'armlink.exe'),'--via',str(link),'--output',str(out/'checked.ax
 p=subprocess.run(cmd,cwd=mdk,capture_output=True,text=True,check=True);(out/'link.log').write_text(p.stdout+p.stderr)
 graph=(out/'checked.htm').read_text();plain=html.unescape(re.sub('<[^>]+>',' ',graph));plain=re.sub(r'\s+',' ',plain)
 names=['main','USART2_IRQHandler','TIM2_IRQHandler','DMA1_Channel2_IRQHandler','ADC1_2_IRQHandler']
+if re.search(r'PendSV_Handler \(Thumb,',plain):names.append('PendSV_Handler')
 depths={}
 for name in names:
  m=re.search(r'(?<![A-Za-z0-9_])'+re.escape(name)+r' \(Thumb,.*?\[Stack\] Max Depth = (\d+)',plain)
  assert m,name;depths[name]=int(m[1])
+# main与PendSV分别累计；同优先级TIM2和PendSV无法互相抢占，但仍保守相加。
 # 四个可嵌套优先级，另留SysTick、栈对齐与不可恢复异常的保守额外余量。
 global_max=int(re.search(r'Maximum Stack Usage = (\d+) bytes',plain)[1])
-assert depths['main']==global_max,(depths,global_max)
+assert max(depths.values())==global_max,(depths,global_max)
 budget=sum(depths.values())+4*32+64+32+2*32+80
 assert budget<=2048,(depths,budget)
 map_text=(out/'checked.map').read_text();regions={}

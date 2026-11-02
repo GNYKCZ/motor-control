@@ -169,6 +169,9 @@ void current_loop_queue(const motor_sample_t *sample)
     source_valid=board_ref_current_ticks(generation,&ref_source);
 #endif
     mailbox=*sample;queued=true;
+#if BOARD_REF_CURRENT_LOOP
+    board_request_current_irq();
+#endif
 }
 
 void current_loop_poll(void)
@@ -202,7 +205,10 @@ void current_loop_poll(void)
     uint32_t began=board_get_time_us();
     uint32_t dt=last_sample_us ? sample.current_completed_us-last_sample_us : 1000u;
     if ((last_sample_us && sample.sequence-last_sequence!=1u) || dt<990u || dt>1010u
-        || began-sample.current_completed_us>250u) { motor_runtime_latch_fault(MOTOR_FAULT_SAMPLE);return; }
+#if !BOARD_REF_CURRENT_LOOP
+        || began-sample.current_completed_us>250u
+#endif
+        ) { motor_runtime_latch_fault(MOTOR_FAULT_SAMPLE);return; }
     motor_log_snapshot_t status;motor_action_t action;
     if (!motor_runtime_read_reply(&status,&action) || status.state!=MOTOR_RUNTIME_ACTIVE || status.fault_flags) { return; }
     uint32_t elapsed=sample.current_completed_us-action.started_us;
@@ -212,7 +218,7 @@ void current_loop_poll(void)
     float u=((float)sample.raw_current_u_count-(float)offset.sum_u_count/512.0f)*BOARD_NOMINAL_A_PER_COUNT;
     float v=((float)sample.raw_current_v_count-(float)offset.sum_v_count/512.0f)*BOARD_NOMINAL_A_PER_COUNT;
 #if BOARD_REF_CURRENT_LOOP
-    if(!valid_ref || (!last_sample_us && elapsed>=500u) || applied.u<848u || applied.u>952u
+    if(!valid_ref || (!last_sample_us && elapsed>=1000u) || applied.u<848u || applied.u>952u
         || applied.v<848u || applied.v>952u || applied.w<848u || applied.w>952u){motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;}
     float predicted=ref_ap_gain*ref_next+ref_ap[applied.u-848u]+ref_ap[applied.v-848u];
     ref_next=ref_gain*ref_next+ref_end[applied.u-848u]+ref_end[applied.v-848u];
@@ -223,7 +229,7 @@ void current_loop_poll(void)
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     shadow_point_t observer={UINT16_MAX,0,0,0,0};
-    if(!last_sample_us && elapsed>=500u){next_history_ok=false;}
+    if(!last_sample_us && elapsed>=1000u){next_history_ok=false;}
     unsigned j=0;
     while(j<4u && shadow_duties[j]!=sample_duty){++j;}
     if(j==4u || (diag_trace_adc_phase()!=225u && diag_trace_adc_phase()!=250u)){next_history_ok=false;}
@@ -292,12 +298,15 @@ void current_loop_poll(void)
     if (!still_current) { return; }
     uint32_t computed=board_get_time_us();uint32_t cost=computed-began;
     if (cost>maximum_compute) { maximum_compute=cost; }
-    /* REF闭环只统计计算耗时；用户取消200us人工预算。真实采样年龄及PWM提交期限不变。 */
+    /* REF闭环只统计耗时；真实周期身份/跨UEV一致性由board提交层检查。 */
     if (
 #if !BOARD_REF_CURRENT_LOOP
         cost>200u ||
 #endif
-        computed-sample.current_completed_us>450u || used>=TRACE_COUNT) {
+#if !BOARD_REF_CURRENT_LOOP
+        computed-sample.current_completed_us>450u ||
+#endif
+        used>=TRACE_COUNT) {
         motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;
     }
 
@@ -346,7 +355,10 @@ void current_loop_poll(void)
 bool current_loop_applied(uint32_t mine,uint32_t sequence,uint32_t event_us)
 {
     if (!generation || generation!=mine || !inflight || sequence!=requested_sequence || used>=TRACE_COUNT
-        || event_us-candidate_point.t<740u || event_us-candidate_point.t>810u) { return false; }
+#if !BOARD_REF_CURRENT_LOOP
+        || event_us-candidate_point.t<740u || event_us-candidate_point.t>810u
+#endif
+        ) { return false; }
     state=pending_state;candidate_point.latency=(uint16_t)(event_us-candidate_point.t);
     if (candidate_point.latency>maximum_latency) { maximum_latency=candidate_point.latency; }
 #if BOARD_REF_CURRENT_LOOP

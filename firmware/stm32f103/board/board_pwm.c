@@ -29,6 +29,7 @@ uint16_t board_ref_active_duty(uint32_t id)
 #if BOARD_REF_CURRENT_LOOP
 static board_pwm_ticks_t ref_loaded,ref_pending;
 static bool ref_loaded_valid;
+static uint32_t ref_loaded_event,ref_expected_event;
 #endif
 static unsigned pending_phase; /**< 0无请求，1等零值UEV，4等单U励磁UEV，6等标定点写入UEV；旧模式2等共同低窗、3等点提交。 */
 static bool deadline_clock_ready;
@@ -264,13 +265,22 @@ void TIM1_UP_IRQHandler(void)
             uint32_t event=0u;
             unsigned why=21u;
             if (!board_get_update_time_us(&event) || (why=22u,!board_output_is_ready()) || (why=23u,!(TIM1->BDTR & TIM_BDTR_MOE))
-                || (why=24u,!motor_runtime_current_is_active(pending_generation)) || (why=25u,event-pending_sample_us<740u)
-                || (why=26u,event-pending_sample_us>810u)
+                || (why=24u,!motor_runtime_current_is_active(pending_generation))
+#if BOARD_REF_CURRENT_LOOP
+                || (why=26u,(int32_t)(event-ref_expected_event)<-4 || (int32_t)(event-ref_expected_event)>4)
+#else
+                || (why=25u,event-pending_sample_us<740u) || (why=26u,event-pending_sample_us>810u)
+#endif
                 || (why=27u,!current_loop_applied(pending_generation,pending_current_sequence,event))) {
                 uint32_t seq=pending_current_sequence,age=why==21u ? board_update_reject_detail() : event-pending_sample_us;
                 board_disable_output();current_loop_device_failure(why,seq,event,age);
                 motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
-            } else { pending_phase=0u; }
+            } else {
+#if BOARD_REF_CURRENT_LOOP
+                ref_loaded_event=event;
+#endif
+                pending_phase=0u;
+            }
         } else
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
@@ -343,7 +353,7 @@ void TIM1_UP_IRQHandler(void)
                     pending_phase=0u;
                     motor_runtime_record_gate(true,event_us); /* 实际励磁UEV时标，而非迟到IRQ时刻。 */
 #if BOARD_REF_CURRENT_LOOP
-                    ref_loaded.u=ref_loaded.v=ref_loaded.w=900u;ref_loaded.margin_ticks=144u;ref_loaded_valid=true;
+                    ref_loaded.u=ref_loaded.v=ref_loaded.w=900u;ref_loaded.margin_ticks=144u;ref_loaded_valid=true;ref_loaded_event=event_us;
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
                     shadow_loaded=BOARD_DQ_CAL_DUTY_0;
@@ -486,27 +496,40 @@ bool board_ref_current_ticks(uint32_t id,board_pwm_ticks_t *ticks)
 bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t sequence,uint32_t sample_us)
 {
     uint32_t event=0u;uint32_t began=board_get_time_us_locked();
-    /* ADC在225us附近完成。只在本UEV后至500us前写入；距离下一UEV至少500us。
-     * 三个APB写无等待/调用；20us复核是故障检测，不能靠放宽它支持迟到提交。 */
+    /* REF按采样周期配对，在本次自然UEV周期内写入；旧模式保留225..500/20us检查。
+     * 三个APB写无等待/调用，真实跨UEV时UIF立即拒绝，不允许部分新旧CCR继续。 */
     /* 逗号赋值只记录首个失败条件；检查顺序和读取次数与原路径一致。 */
     unsigned why=1u;
     if (pending_phase || (why=2u,generation!=pending_generation) || (why=3u,!board_output_is_ready())
         || (why=4u,!(TIM1->BDTR & TIM_BDTR_MOE)) || (why=5u,!motor_runtime_current_sample_matches(generation,sequence,sample_us))
-        || (why=6u,!board_get_update_time_us(&event)) || (why=7u,began-event<225u) || (why=8u,began-event>500u)
-        || (why=9u,began-sample_us>450u) || (why=10u,ticks.u<848u || ticks.u>952u || ticks.v<848u || ticks.v>952u
+        || (why=6u,!board_get_update_time_us(&event))
+#if BOARD_REF_CURRENT_LOOP
+        /* 时间用于周期身份：不能拿跨下一UEV的旧样本提交到更后一拍。 */
+        || (why=8u,(int32_t)(event-ref_loaded_event)<-4 || (int32_t)(event-ref_loaded_event)>4
+            || sample_us-event>=1000u)
+#else
+        || (why=7u,began-event<225u) || (why=8u,began-event>500u) || (why=9u,began-sample_us>450u)
+#endif
+        || (why=10u,ticks.u<848u || ticks.u>952u || ticks.v<848u || ticks.v>952u
         || ticks.w<848u || ticks.w>952u)) {
         uint32_t detail=why==6u ? board_update_reject_detail() : (why==1u ? pending_phase : (why==10u ? ((uint32_t)ticks.u<<16)|ticks.v : began-event));
         board_disable_output();current_loop_device_failure(why,sequence,began,detail);return false;
     }
+#if !BOARD_REF_CURRENT_LOOP
     TIM1->SR=~TIM_SR_UIF;
+#endif
+    /* REF不得清掉快照之后可能新出现的UIF；写后标志必须覆盖整个提交事务。 */
     TIM1->CCR1=ticks.u;TIM1->CCR2=ticks.v;TIM1->CCR3=ticks.w;
     uint32_t write_us=0u;why=11u;
-    if ((TIM1->SR & TIM_SR_UIF) || (why=12u,(write_us=board_get_time_us_locked()-began)>20u)
+    if ((TIM1->SR & TIM_SR_UIF)
+#if !BOARD_REF_CURRENT_LOOP
+        || (why=12u,(write_us=board_get_time_us_locked()-began)>20u)
+#endif
         || (why=13u,!board_output_is_ready()) || (why=14u,!(TIM1->BDTR & TIM_BDTR_MOE))) {
         board_disable_output();current_loop_device_failure(why,sequence,began,write_us);return false;
     }
 #if BOARD_REF_CURRENT_LOOP
-    ref_pending=ticks;
+    ref_pending=ticks;ref_expected_event=event+1000u;
 #endif
     pending_current_sequence=sequence;pending_sample_us=sample_us;pending_phase=5u;TIM1->DIER |= TIM_DIER_UIE;
     return true;

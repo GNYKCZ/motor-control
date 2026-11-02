@@ -1,5 +1,5 @@
 /* USER CODE BEGIN Header */
-/* Firmware version: 02-18-49 | 2026-11-02 18:49 Asia/Shanghai */
+/* Firmware version: 02-19-21 | 2026-11-02 19:21 Asia/Shanghai */
 /**
   ******************************************************************************
   * @file           : main.c
@@ -165,7 +165,7 @@ int main(void)
     uint32_t now_us = board_get_time_us();
     motor_runtime_check_deadline(now_us);
     motor_runtime_poll_button((GPIOA->IDR & GPIO_PIN_12)==0u, now_us);
-#if BOARD_DQ_CURRENT_LOOP
+#if BOARD_DQ_CURRENT_LOOP && !BOARD_REF_CURRENT_LOOP
     current_loop_poll(); /* 先处理1kHz电流包，再进行较低频反馈计算。 */
 #endif
     motor_runtime_poll_feedback();

@@ -59,10 +59,11 @@ void pwm_model_access(unsigned, bool)
     injecting=false;
 }
 
-static uint32_t ccr_write_delay;
+static uint32_t ccr_write_delay;static bool ccr_cross_update;
 void pwm_model_written(unsigned id, uint32_t value)
 {
     if(id==R_CCR3)now_us+=ccr_write_delay;
+    if(id==R_CCR2 && ccr_cross_update){ccr_cross_update=false;natural_update();}
     if (id==R_EGR) { ++ug_writes; }
     if (id==R_BDTR && (value & TIM_BDTR_MOE)) {
         ++enables;
@@ -100,7 +101,7 @@ uint32_t board_update_reject_detail(void){return (3u<<24)|(now_us-update_us);}
 bool board_get_update_time_us(uint32_t *event) {
     CHECK(mask==1u);uint32_t before=board_get_time_us_locked();
     uint32_t after=board_get_time_us_locked();
-    if (after-before>2u || after-update_us>500u || update_lag>500u) { return false; }
+    if (after-before>2u || after-update_us>(BOARD_REF_CURRENT_LOOP ? 999u : 500u) || update_lag>(BOARD_REF_CURRENT_LOOP ? 999u : 500u)) { return false; }
     *event=update_us;return true;
 }
 #if BOARD_SCAN_ENABLED

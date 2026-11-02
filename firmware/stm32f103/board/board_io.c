@@ -100,10 +100,17 @@ bool board_initialize_devices(void)
     return true;
 }
 
+#if BOARD_REF_CURRENT_LOOP
+void board_request_current_irq(void){SCB->ICSR=SCB_ICSR_PENDSVSET_Msk;}
+/** priority2抢占前台；ADC/Break/deadline0、UEV/DMA1可抢占本控制，不在ADC0内运行PI。 */
+void PendSV_Handler(void){current_loop_poll();}
+#endif
 bool board_start_sampling(void)
 {
     board_disable_output();
 #if BOARD_REF_CURRENT_LOOP
+    HAL_NVIC_SetPriority(PendSV_IRQn,2u,0u);
+    SCB->ICSR=SCB_ICSR_PENDSVCLR_Msk;
     TIM2->CCR2=250u;TIM2->EGR=TIM_EGR_UG;
 #endif
     /* 在ADC/触发启动前重装PSC/ARR/RCR和计数方向，排除HAL初始化UG残留相位。
@@ -148,7 +155,7 @@ bool board_get_update_time_us(uint32_t *event_us)
     uint32_t elapsed=TIM2->CNT;
     uint32_t elapsed_after=TIM2->CNT;
     uint32_t after=board_get_time_us_locked();
-    if (after-now>2u || elapsed_after<elapsed || elapsed_after>500u) {
+    if (after-now>2u || elapsed_after<elapsed || elapsed_after>(BOARD_REF_CURRENT_LOOP ? 999u : 500u)) {
         update_reject_detail=((after-now>2u ? 1u : (elapsed_after<elapsed ? 2u : 3u))<<24)|(elapsed_after&0xffffffu);
         return false;
     }

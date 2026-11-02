@@ -87,7 +87,11 @@ def finish_block(header,points,trip):
         if len(points)!=header['count']:raise ValueError('REF feedback count')
         for i,p in enumerate(points):
             if p['index']!=i or any(not 848<=p[k]<=952 for k in ('ccr_u','ccr_v','ccr_w')):raise ValueError('REF feedback ordering/CCR')
-            if not 740<=p['latency']<=810:raise ValueError('REF feedback timing')
+            if not 0<p['latency']<=1004:raise ValueError('REF feedback next-UEV timing')
+            elapsed=(p['t']-header['start'])&0xffffffff
+            target=(elapsed//1000+1)*1000
+            if abs(elapsed+p['latency']-target)>4:raise ValueError('REF feedback wrong UEV cycle')
+            if i and ((p['sequence']-points[i-1]['sequence'])&0xffffffff!=1 or not 990<=((p['t']-points[i-1]['t'])&0xffffffff)<=1010):raise ValueError('REF feedback sample continuity')
         return dict(status='FAULT' if header['fault'] else 'REF_FEEDBACK_CAPTURE',accepted=False,
                     configuration=header,points=points,first_trip=trip,refmode='feedback_assumed_10nF',
                     absolute_current_verified=False,startup_benchmark='not_run_by_design')

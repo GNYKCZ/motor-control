@@ -23,7 +23,7 @@ struct PwmTimer {
         CCR2(R_CCR2),CCR3(R_CCR3),CCR4(R_CCR4),SR(first?R_SR1:R_SR3),CCER(R_CCER),EGR(R_EGR),
         CR2(R_OTHER) {}
 };
-struct PwmGpio { PwmRegister CRH,BRR,IDR; PwmGpio():CRH(R_CRH) {} };
+struct PwmGpio { PwmRegister CRH,BRR,BSRR,IDR; PwmGpio():CRH(R_CRH) {} };
 struct PwmAfio { PwmRegister MAPR; };
 /** 单一实例由inline函数保证，历史夹具无需另加定义即可链接新board实现。 */
 inline PwmAfio &afio_model(void) { static PwmAfio instance; return instance; }
