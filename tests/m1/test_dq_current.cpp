@@ -50,6 +50,7 @@ static void dq_frame(uint32_t event,uint16_t u=2027u,uint16_t v=2028u,bool compu
 }
 int main(int argc,char **argv)
 {
+    (void)argc; (void)argv; /* 非诊断构建也保留同一测试入口。 */
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     /* 四点标定固定225us采样相位，横幅不再随相位重报；一次复位只给一次手势。 */
     boot_phase_us=(argc>1 && argv[1][0]=='H') ? 250u : 225u;
