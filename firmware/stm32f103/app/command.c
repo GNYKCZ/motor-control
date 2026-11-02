@@ -5,7 +5,9 @@
 #include "motor_runtime.h"
 #include "board_config.h"
 #include "current_loop.h"
+#include "diag_trace.h"
 #include <stddef.h>
+#include <string.h>
 
 enum { REPLY_OK=0, REPLY_FORMAT=1, REPLY_CRC=2, REPLY_SEQUENCE=3,
        REPLY_DENIED=4, REPLY_UART=5, REPLY_TIMEOUT=6, REPLY_SNAPSHOT=7 };
@@ -290,9 +292,13 @@ static bool report_version(void)
 #define FIRMWARE_MODE "SCAN_POS"
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-    /* 四点标定：0/30/50/70%各20ms，单次复位一次手势；ADC相位固定225us，不再对照切换。 */
-    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_10NF\r\n";
-    size_t length=sizeof(line)-1u;
+    /* 每次复位仅一个独立四点实验，启动前选择不触发输出。 */
+    static const char low[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_10NF_LOW225\r\n";
+    static const char high[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_10NF_HIGH250\r\n";
+    static const char invalid[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_10NF_INVALID\r\n";
+    uint16_t phase=diag_trace_adc_phase();
+    const char *line=phase==250u ? high : (phase==225u ? low : invalid);
+    size_t length=strlen(line);
 #else
     static const char line[]="FW1," BOARD_FIRMWARE_VERSION "," FIRMWARE_MODE "\r\n";
     size_t length=sizeof(line)-1u;

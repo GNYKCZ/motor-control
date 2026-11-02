@@ -49,6 +49,14 @@ for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0
  board=out/(tag+'_board.o');cpp=[gcc.parent/'g++.exe','-std=c++11',*flags,*define]
  run([*cpp,'-include',model/'linkage.h','-x','c++','-c',fw/'board/board_pwm.c','-o',board])
  exe=out/(tag+'.exe');run([*cpp,r/'tests/m1/test_dq_current.cpp',board,*objects,'-Wl,--wrap=motor_runtime_poll_feedback','-lm','-o',exe])
+ if vector:
+  high_output=run([exe,'HIGH'])
+  high_reports=reports(high_output.encode())
+  assert len(high_reports)==4
+  for hr in high_reports:
+   assert hr['configuration']['cfg']==0x40006 and hr['adc_phase_us']==250
+   assert abs(hr['windows'][2]['ref_u_mA']-60.5)<0.2,hr['windows'][2]
+  (out/'high250_trace.txt').write_text(high_output,encoding='utf8')
  text=run([exe]);full_output=steps[-1]['output'];failure=full_output.split('DQ_FAILURE_CAPTURE_BEGIN\n',1)[1].split('DQ_FAILURE_CAPTURE_END',1)[0]
  failure_records=[parse((line+'\r\n').encode()) for line in failure.splitlines() if line.startswith(('P1D0,','P1D1,','P1E1,'))]
  trip=next(x for x in failure_records if x['format']=='P1E1')

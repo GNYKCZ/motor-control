@@ -34,7 +34,7 @@ static const current_control_config_t config={{0.5f,150.0f,200.0f},{0.5f,150.0f,
 /* 四点窗口85ms，留额外采样位置；无空间时标无效，不影响原故障路径。 */
 typedef struct {uint16_t duty;int16_t ref_u,ref_v,candidate_u,candidate_v;} shadow_point_t;
 static shadow_point_t shadow_points[90];
-static ref_shadow_kernel_t shadow_kernel[4];
+static ref_shadow_kernel_t shadow_kernel[2][4];
 static const uint16_t shadow_duties[4]={0,540,900,1260};
 static uint16_t source_duty;
 static bool shadow_ready,history_ok;
@@ -44,7 +44,7 @@ static volatile int16_t shadow_bench_sink;
 static shadow_point_t make_shadow(unsigned j,float *history,float u,float v)
 {
     float du,dv;
-    ref_shadow_step(&shadow_kernel[j],history,&du,&dv);
+    ref_shadow_step(&shadow_kernel[diag_trace_adc_phase()==250u ? 1u : 0u][j],history,&du,&dv);
     return (shadow_point_t){shadow_duties[j],(int16_t)lroundf(du*10000.0f),
         (int16_t)lroundf(dv*10000.0f),(int16_t)lroundf((u-du)*10000.0f),
         (int16_t)lroundf((v-dv)*10000.0f)};
@@ -60,9 +60,9 @@ void current_loop_init(void)
     /* Cref=10nF仅为假设，ref_tau=0，G*Rshunt=1V/A，参数仅用于shadow。 */
     ref_shadow_parameters_t p={1e4,1e4,1.02e6,1.02e6,1e-8,12.0,1.0,1.0};
     shadow_ready=true;
-    for(unsigned j=0;j<4;j++){
+    for(unsigned side=0;side<2;side++)for(unsigned j=0;j<4;j++){
         uint16_t d=shadow_duties[j];
-        if(!ref_shadow_prepare(&shadow_kernel[j],p,d,d,d,225u)){shadow_ready=false;}
+        if(!ref_shadow_prepare(&shadow_kernel[side][j],p,d,d,d,side ? 250u : 225u)){shadow_ready=false;}
     }
 #endif
     used=exported=benchmark_step=0u;generation=last_sequence=last_sample_us=0u;
@@ -169,7 +169,7 @@ void current_loop_poll(void)
     if(!last_sample_us && elapsed>=500u){next_history_ok=false;}
     unsigned j=0;
     while(j<4u && shadow_duties[j]!=sample_duty){++j;}
-    if(j==4u || diag_trace_adc_phase()!=225u){next_history_ok=false;}
+    if(j==4u || (diag_trace_adc_phase()!=225u && diag_trace_adc_phase()!=250u)){next_history_ok=false;}
     if(next_history_ok){
         observer=make_shadow(j,&next_ref_state,u,v);
     }
@@ -261,7 +261,7 @@ bool current_loop_report_poll(void)
     bool sending_header=header_pending,sending_trip=!sending_header && trip_pending;
     line_length=5u;
     if (sending_header) {
-        memcpy(line,"P1D0,",5u);word(BOARD_DQ_PROFILE_ID);word((uint32_t)BOARD_DQ_REFERENCE_MA);word(used);
+        memcpy(line,"P1D0,",5u);word(BOARD_DQ_VECTOR_DIAGNOSTIC && diag_trace_adc_phase()==250u ? 0x00040006u : BOARD_DQ_PROFILE_ID);word((uint32_t)BOARD_DQ_REFERENCE_MA);word(used);
         word(maximum_compute);word(maximum_latency);word(benchmark_step);word(benchmark_failed);word(action_start);
         word(offset.sum_u_count);word(offset.sum_v_count);word(calibration.zero_count);word(calibration.pole_pairs);
         motor_log_snapshot_t status;motor_action_t action;

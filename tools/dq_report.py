@@ -65,7 +65,7 @@ def analyze(header,points):
         limits='1kHz nominal currents, p7/d+1/candidate zero; tracking does not prove zero or phase order; PWM is stopped before exporting')
 
 def finish_block(header,points,trip):
-    refmode={0x40004:'shadow_assumed_1nF',0x40005:'shadow_assumed_10nF'}.get(header['cfg'])
+    refmode={0x40004:'shadow_assumed_1nF',0x40005:'shadow_assumed_10nF',0x40006:'shadow_assumed_10nF'}.get(header['cfg'])
     if refmode and any(p.get('refmode')!='shadow' for p in points):raise ValueError('missing REF shadow fields')
     if not refmode and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
     if header['fault'] or header['reason'] in (5,6):
@@ -132,7 +132,7 @@ def finish_block(header,points,trip):
                     for key in ('ref','candidate'):
                         win[key+'_'+ch+'_mA']=(sum(p[key+'_'+ch+'_0p1mA'] for p in observations)
                                                 /(10*len(observations)) if observations else None)
-        return dict(status='CALIBRATION_COMPLETE',refmode=refmode,accepted=False,diagnostic_only=True,calibration_verified=False,
+        return dict(status='CALIBRATION_COMPLETE',refmode=refmode,adc_phase_us=250 if header['cfg']==0x40006 else 225,accepted=False,diagnostic_only=True,calibration_verified=False,
             configuration=header,points=len(points),windows=windows,
             maximum_abs_id_mA=max(abs(p['id']) for p in points),maximum_abs_iq_mA=max(abs(p['iq']) for p in points),
             note='M2: fit offset=b0+k*duty over the 10..20ms windows; mA uses nominal gain only',

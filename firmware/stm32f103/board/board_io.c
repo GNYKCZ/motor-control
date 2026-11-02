@@ -105,9 +105,9 @@ bool board_start_sampling(void)
     /* 在ADC/触发启动前重装PSC/ARR/RCR和计数方向，排除HAL初始化UG残留相位。
      * 此UG仅初始化使用，所有运行期PWM事务仍不允许UG。 */
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-    /* 四点标定固定低电平窗中心225us；不再对照250us高电平窗，也不再用PA12电平选相位，
+    /* 输出禁止且ADC未启动时，PA12释放选225us，按住选250us；
      * 使一次动作内只有占空比这一个自变量。 */
-    uint16_t phase_us=225u;
+    uint16_t phase_us=(GPIOA->IDR & GPIO_PIN_12) ? 225u : 250u;
     if ((TIM2->CR1 & TIM_CR1_CEN) || (TIM1->BDTR & TIM_BDTR_MOE)) { return false; }
     TIM2->CCR2=phase_us;
     TIM2->EGR=TIM_EGR_UG; /* ADC未启动，装载预置CCR2。 */
