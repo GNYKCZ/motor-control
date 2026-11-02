@@ -1,5 +1,5 @@
 /* USER CODE BEGIN Header */
-/* Firmware version: 02-16-55 | 2026-11-02 16:55 Asia/Shanghai */
+/* Firmware version: 02-17-21 | 2026-11-02 17:21 Asia/Shanghai */
 /**
   ******************************************************************************
   * @file           : main.c

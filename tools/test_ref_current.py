@@ -55,9 +55,16 @@ for reference,vector in ((0,0),):
   obj=out/(tag+'_'+p.stem+'.o');run([gcc,'-std=c11',*flags,*define,'-c',p,'-o',obj]);objects.append(obj)
  board=out/(tag+'_board.o');cpp=[gcc.parent/'g++.exe','-std=c++11',*flags,*define]
  run([*cpp,'-include',model/'linkage.h','-x','c++','-c',fw/'board/board_pwm.c','-o',board])
- exe=out/(tag+'.exe');run([*cpp,r/'tests/m1/test_ref_current.cpp',board,*objects,'-Wl,--wrap=motor_runtime_poll_feedback','-lm','-o',exe])
+ exe=out/(tag+'.exe');run([*cpp,r/'tests/m1/test_ref_current.cpp',board,*objects,'-Wl,--wrap=motor_runtime_poll_feedback','-Wl,--wrap=current_control_step_phase14','-lm','-o',exe])
  text=run([exe]);print(text)
  parsed=reports(text.encode());assert len(parsed)==1 and parsed[0]['configuration']['cfg']==0x40007
+ # 新cfg捕获201us仅报告；旧normal/diag预算不得跟着改。
+ changed=[]
+ for raw in text.encode().splitlines():
+  if raw.startswith((b'P1D0,',b'P1D1,')):
+   fields=raw.split(b',');fields[4 if fields[0]==b'P1D0' else 9]=b'000000C9'
+   body=b','.join(fields[:-1])+b',';changed.append(body+f'{binascii.crc_hqx(body,0xffff):04X}'.encode()+b'\r\n')
+ assert reports(b''.join(changed))[0]['accepted'] is False
  points=parsed[0]['points'];assert len(points)>=245
  assert max(abs(p['candidate_u_0p1mA']) for p in points)<10
  assert max(abs(p['candidate_v_0p1mA']) for p in points)<10

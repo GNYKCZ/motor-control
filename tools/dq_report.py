@@ -78,7 +78,7 @@ def finish_block(header,points,trip):
         if len(points)!=header['count']:raise ValueError('REF feedback count')
         for i,p in enumerate(points):
             if p['index']!=i or any(not 848<=p[k]<=952 for k in ('ccr_u','ccr_v','ccr_w')):raise ValueError('REF feedback ordering/CCR')
-            if p['compute']>200 or not 740<=p['latency']<=810:raise ValueError('REF feedback timing')
+            if not 740<=p['latency']<=810:raise ValueError('REF feedback timing')
         return dict(status='FAULT' if header['fault'] else 'REF_FEEDBACK_CAPTURE',accepted=False,
                     configuration=header,points=points,first_trip=trip,refmode='feedback_assumed_10nF',
                     absolute_current_verified=False,startup_benchmark='not_run_by_design')

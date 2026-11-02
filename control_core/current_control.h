@@ -64,4 +64,9 @@ bool current_control_step(current_control_state_t *state, current_control_config
  * 非参数整定或校准接口；调用方仍须在PWM真实提交后才采纳临时积分。 */
 bool current_control_step_bounded(current_control_state_t *state,current_control_config_t config,
     current_control_input_t input,current_control_output_t *output);
+/** 同bounded门槛与公式，三角来自14bit电角计数；phase必须0..16383。
+ * electrical_angle_rad仍按bounded检查；调用者须令它与phase对应。
+ * FLASH四分之一波257点插值，误差由独立double oracle覆盖。 */
+bool current_control_step_phase14(current_control_state_t *state,current_control_config_t config,
+    current_control_input_t input,unsigned phase,current_control_output_t *output);
 #endif

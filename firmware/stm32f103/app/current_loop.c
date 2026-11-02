@@ -239,7 +239,12 @@ void current_loop_poll(void)
     if (theta<0.0f) { theta+=6.2831853072f; }
 #endif
     current_control_input_t input={u,v,theta,0.0f,(float)BOARD_DQ_REFERENCE_MA*0.001f*ramp,12.0f,(float)dt*0.000001f};
-    current_control_output_t result;bool ok=current_control_step_bounded(&next,config,input,&result);
+    current_control_output_t result;
+#if BOARD_REF_CURRENT_LOOP
+    bool ok=current_control_step_phase14(&next,config,input,(unsigned)phase_count,&result);
+#else
+    bool ok=current_control_step_bounded(&next,config,input,&result);
+#endif
 #endif
     if(!ok){motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;}
 #if BOARD_REF_CURRENT_LOOP
@@ -277,7 +282,12 @@ void current_loop_poll(void)
     if (!still_current) { return; }
     uint32_t computed=board_get_time_us();uint32_t cost=computed-began;
     if (cost>maximum_compute) { maximum_compute=cost; }
-    if (cost>200u || computed-sample.current_completed_us>450u || used>=TRACE_COUNT) {
+    /* REF闭环只统计计算耗时；用户取消200us人工预算。真实采样年龄及PWM提交期限不变。 */
+    if (
+#if !BOARD_REF_CURRENT_LOOP
+        cost>200u ||
+#endif
+        computed-sample.current_completed_us>450u || used>=TRACE_COUNT) {
         motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;
     }
 

@@ -2,6 +2,7 @@
 #include <cmath>
 extern "C" {
 #include "current_loop.h"
+#include "current_control.h"
 }
 #include <initializer_list>
 #define main inherited_gate_main
@@ -47,6 +48,11 @@ static void dq_frame(uint32_t event,uint16_t u=2027u,uint16_t v=2028u,bool compu
 
 extern "C" void __real_motor_runtime_poll_feedback(void);
 extern "C" void __wrap_motor_runtime_poll_feedback(void){__real_motor_runtime_poll_feedback();}
+extern "C" bool __real_current_control_step_phase14(current_control_state_t*,current_control_config_t,current_control_input_t,unsigned,current_control_output_t*);
+static uint32_t injected_core_us;
+extern "C" bool __wrap_current_control_step_phase14(current_control_state_t *st,current_control_config_t c,current_control_input_t x,unsigned phase,current_control_output_t *y){
+ bool ok=__real_current_control_step_phase14(st,c,x,phase,y);now_us+=injected_core_us;return ok;
+}
 int main(){ (void)&dq_frame;
  dq_prepare();motor_log_snapshot_t log;motor_action_t action;
  CHECK(motor_runtime_read_reply(&log,&action));
@@ -85,8 +91,11 @@ int main(){ (void)&dq_frame;
  CHECK(active_ticks[0]!=active_ticks[1] || active_ticks[1]!=active_ticks[2]);
  motor_runtime_stop();check_closed();
  dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
- timer_tick(252u);sample(true,2100,2100);clock_step=201u;current_loop_poll();clock_step=0;
- CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed();
+ timer_tick(252u);sample(true,2100,2100);injected_core_us=201u;current_loop_poll();injected_core_us=0u;
+ CHECK(status().state==MOTOR_RUNTIME_ACTIVE); /* 201us本身不再拒绝；此时距UEV453us，仍可按500us期限提交。 */
+ motor_runtime_stop();check_closed();
+ dq_prepare();timer_tick(252u);sample(true,2100,2100);injected_core_us=451u;current_loop_poll();injected_core_us=0u;
+ CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed(); /* 真实源年龄450us门限保持。 */
  dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
  timer_tick(252u);sample(true,2027,2028);
  /* 真实board_submit在自然UEV后501us拒绝，不能靠compute记录掩盖迟到。 */

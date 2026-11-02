@@ -6,6 +6,14 @@
 #include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL bounded %d: %s\n",__LINE__,#x);exit(1); } } while(0)
 static void near(float a,float b,float tolerance) { CHECK(isfinite(a) && isfinite(b) && fabsf(a-b)<=tolerance); }
+static void check_phase(current_control_state_t before,current_control_config_t c,current_control_input_t x,unsigned phase){
+ current_control_state_t a=before,b=before;current_control_output_t ya,yb;
+ CHECK(current_control_step(&a,c,x,&ya));CHECK(current_control_step_phase14(&b,c,x,phase,&yb));
+ near(ya.measured.current_d_A,yb.measured.current_d_A,.000003f);near(ya.measured.current_q_A,yb.measured.current_q_A,.000003f);
+ near(ya.modulation.duty_u,yb.modulation.duty_u,.000002f);near(ya.modulation.duty_v,yb.modulation.duty_v,.000002f);near(ya.modulation.duty_w,yb.modulation.duty_w,.000002f);
+ near(ya.modulation.limited_voltage_d_V,yb.modulation.limited_voltage_d_V,.000005f);near(ya.modulation.limited_voltage_q_V,yb.modulation.limited_voltage_q_V,.000005f);
+ near(a.integral_d_V,b.integral_d_V,.00001f);near(a.integral_q_V,b.integral_q_V,.00001f);
+}
 int main(void) {
  current_control_config_t c={{.5f,150,200},{.5f,150,200},.04f,.0577350269f,.00099f,.00101f};
  const float currents[]={-.15f,-.08f,0,.08f,.15f};unsigned count=0;
@@ -15,10 +23,19 @@ int main(void) {
   current_control_input_t x={currents[u],currents[v],(float)angle*.000383495197f,0,q*.04f,12,.001f};
   current_control_output_t ya,yb;
   CHECK(current_control_step(&a,c,x,&ya));CHECK(current_control_step_bounded(&b,c,x,&yb));
+  check_phase((current_control_state_t){(s&1)?1.0f:0.0f,(s&2)?-1.0f:0.0f},c,x,angle);
   near(ya.measured.current_d_A,yb.measured.current_d_A,0.000003f);near(ya.measured.current_q_A,yb.measured.current_q_A,0.000003f);
   near(ya.modulation.duty_u,yb.modulation.duty_u,.000002f);near(ya.modulation.duty_v,yb.modulation.duty_v,.000002f);near(ya.modulation.duty_w,yb.modulation.duty_w,.000002f);
   near(ya.modulation.limited_voltage_d_V,yb.modulation.limited_voltage_d_V,.000005f);near(ya.modulation.limited_voltage_q_V,yb.modulation.limited_voltage_q_V,.000005f);
   near(a.integral_d_V,b.integral_d_V,.00001f);near(a.integral_q_V,b.integral_q_V,.00001f);++count;
+ }
+ /* 每个14bit角，确定性伪随机UV及限幅/积分边界，oracle使用独立double三角。 */
+ unsigned seed=0x19a2u;
+ for(unsigned angle=0;angle<16384u;angle++)for(unsigned boundary=0;boundary<4u;boundary++){
+  seed=seed*1664525u+1013904223u;float u=((float)(seed&65535u)/65535.0f-.5f)*.4f;
+  seed=seed*1664525u+1013904223u;float v=((float)(seed&65535u)/65535.0f-.5f)*.4f;
+  current_control_state_t state={boundary&1u ? .4f : -.02f,boundary&2u ? -.4f : .02f};
+  current_control_input_t x={u,v,(float)angle*.000383495197f,0,.04f,12,.001f};check_phase(state,c,x,angle);
  }
  /* 各配置字段的NaN拒绝及状态事务；不是只验证正常数值。 */
  for(unsigned field=0;field<10;field++) {
@@ -27,17 +44,28 @@ int main(void) {
   *fields[field]=NAN;current_control_state_t a={.1f,-.1f},before=a;current_control_output_t y;
   current_control_input_t x={0,0,0,0,0,12,.001f};CHECK(!current_control_step_bounded(&a,bad,x,&y));
   CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));
+  CHECK(!current_control_step_phase14(&a,bad,x,0u,&y));CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));
  }
  current_control_state_t large={2,0},saved=large;current_control_output_t rejected;
  current_control_config_t more=c;more.d.ki_V_per_A_s=500;more.d.tracking_gain_per_s=0;more.maximum_dt_s=.002f;
  current_control_input_t impulse={-.2f,0,0,0,0,12,.002f};
  CHECK(!current_control_step_bounded(&large,more,impulse,&rejected));CHECK(!memcmp(&large,&saved,sizeof(large)) && !rejected.is_valid);
+ CHECK(!current_control_step_phase14(&large,more,impulse,0u,&rejected));CHECK(!memcmp(&large,&saved,sizeof(large)) && !rejected.is_valid);
+ {current_control_state_t a={0},before=a;current_control_output_t y;current_control_input_t x={0,0,0,0,0,12,.001f};
+ CHECK(!current_control_step_phase14(&a,c,x,16384u,&y));CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));}
  const float invalid[]={NAN,INFINITY,-INFINITY,3.0f};
  for(unsigned i=0;i<4;i++) {
   current_control_state_t a={.1f,-.1f},before=a;current_control_output_t y;
   current_control_input_t x={invalid[i],0,0,0,0,12,.001f};
   CHECK(!current_control_step_bounded(&a,c,x,&y));CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));
+  CHECK(!current_control_step_phase14(&a,c,x,0u,&y));CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));
  }
- printf("PASS bounded: %u double-oracle cases; current/duty/voltage/integral tolerances; invalid rollback\n",count);
+ for(unsigned field=0;field<9u;field++)for(unsigned k=0;k<3u;k++){
+  current_control_state_t a={.1f,-.1f},before=a;current_control_output_t y;current_control_input_t x={0,0,0,0,0,12,.001f};
+  float *fields[]={&x.current_u_A,&x.current_v_A,&x.electrical_angle_rad,&x.reference_d_A,&x.reference_q_A,&x.bus_voltage_V,&x.dt_s,&a.integral_d_V,&a.integral_q_V};
+  *fields[field]=invalid[k];before=a;
+  CHECK(!current_control_step_phase14(&a,c,x,0u,&y));CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));
+ }
+ printf("PASS bounded: %u double-oracle cases plus phase14 full-angle/random-boundary cases; current/duty/voltage/integral tolerances; invalid rollback\n",count);
  return 0;
 }
