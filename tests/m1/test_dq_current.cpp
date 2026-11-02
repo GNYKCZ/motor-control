@@ -85,6 +85,11 @@ int main(void)
                 }
                 timer_tick(diag_trace_adc_phase()+2u);
             } else { now_us+=227u; }
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+            if(status().state==MOTOR_RUNTIME_ACTIVE){
+                std::printf("REF_GATE %u %u\n",(unsigned)(sequence+1u),(unsigned)active_ticks[0]);
+            }
+#endif
             sample(true,(uint16_t)std::lround(2027.0+iu/BOARD_NOMINAL_A_PER_COUNT),(uint16_t)std::lround(2028.0+iv/BOARD_NOMINAL_A_PER_COUNT));
             current_loop_poll();
             if (!BOARD_DQ_VECTOR_DIAGNOSTIC && k<250u) { CHECK(status().state==MOTOR_RUNTIME_ACTIVE); }

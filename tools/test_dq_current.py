@@ -2,8 +2,9 @@
 from pathlib import Path
 from dq_report import reports,parse,parse_trace,trace_reports
 from sensor_capture import parse_line
-import subprocess,os,json,hashlib,re,binascii
-r=Path(__file__).resolve().parents[1];fw=r/'firmware/stm32f103';out=r/'build/dq_current/host';out.mkdir(parents=True,exist_ok=True)
+import subprocess,os,json,hashlib,re,sys,binascii
+shadow_only=sys.argv[1:]==["--ref-shadow-only"]
+r=Path(__file__).resolve().parents[1];fw=r/'firmware/stm32f103';out=r/('build/ref_shadow_host' if shadow_only else 'build/dq_current/host');out.mkdir(parents=True,exist_ok=True)
 gcc=Path('D:/mingw64/bin/gcc.exe');env=os.environ.copy();env['PATH']=str(gcc.parent)+os.pathsep+env.get('PATH','')
 model=r/'tests/m1/pwm_model';inc=[flag for p in (out,model,fw/'board',fw/'app',r/'control_core') for flag in ('-I',str(p))]
 flags=['-O2','-g','-Wall','-Wextra','-Werror','-pedantic',*inc,'-DBOARD_DQ_CURRENT_LOOP=1','-DBOARD_ALIGNMENT_MODE=2']
@@ -18,9 +19,10 @@ old_main=subprocess.check_output(['git','show','ca5bf7a206c63e75685a6624cec80428
 steps=[]
 inputs=[*sources,fw/'board/board_pwm.c',fw/'Core/Src/main.c',fw/'Core/Src/tim.c',fw/'m1_sampling.ioc',fw/'project_sources.json',r/'docs/dq_current_loop.md',r/'tests/m1/test_pwm_gate.cpp',r/'tests/m1/test_dq_current.cpp',r/'tests/control_core/test_current_control_bounded.c',Path(__file__),r/'tools/dq_report.py',r/'tools/sensor_capture.py']
 inputs+=list((fw/'app').glob('*.h'))+list((fw/'board').glob('*.h'))+list((r/'control_core').glob('*.h'))+list(model.glob('*.h'))
+inputs.append(r/"tests/control_core/test_ref_shadow.c")
 hashes={p.relative_to(r).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip()
-evidence=dict(head=head,input_sha256=hashes,result='IN PROGRESS',hardware='NOT RUN',steps=steps)
+evidence=dict(scope='REF shadow diagnostic only' if shadow_only else 'all DQ profiles',head=head,input_sha256=hashes,result='IN PROGRESS',hardware='NOT RUN',steps=steps)
 previous=out/'evidence.json'
 if previous.exists():
  old=json.loads(previous.read_text())
@@ -36,7 +38,10 @@ oracle=out/'bounded_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic','-I',r/'control_core',r/'control_core/current_control.c',r/'control_core/foc_math.c',r/'tests/control_core/test_current_control_bounded.c','-lm','-o',oracle])
 print(run([oracle]).strip())
 assert parse_line(b"P1F1,FAILED_CONTROL_TIMING\r\n")["hint"]=="FAILED_CONTROL_TIMING"
-for reference,vector in ((0,1),(0,0),(40,0),(-40,0)):
+ref_oracle=out/'ref_kcl_oracle.exe'
+run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-I',r/'control_core',r/'tests/control_core/test_ref_shadow.c','-lm','-o',ref_oracle])
+print(run([ref_oracle]).strip())
+for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0))):
  tag=str(reference)+('_vector' if vector else '')
  define=['-DBOARD_DQ_VECTOR_DIAGNOSTIC='+str(vector),'-DBOARD_DQ_REFERENCE_MA='+str(reference)];objects=[]
  for p in sources:
@@ -51,11 +56,28 @@ for reference,vector in ((0,1),(0,0),(40,0),(-40,0)):
  assert sum(x['format']=='P1D0' for x in failure_records)==1 and sum(x['format']=='P1D1' for x in failure_records)==4
  failure_report=reports(failure.encode())[0];assert failure_report['accepted'] is False and failure_report['first_trip_name']=='raw_u' and failure_report['trace_index_complete']
  (out/(tag+'_trace.txt')).write_text(text,encoding='utf-8');parsed=reports(text.encode());assert len(parsed)==4
+ if vector:
+  last=0
+  for gate in re.finditer(r'(?:REF_GATE [^\n]+\n)+',text):
+   expected={int(seq):int(tick) for seq,tick in re.findall(r'REF_GATE (\d+) (\d+)',gate.group())}
+   # 导出紧跟结束，直到最后一个完整点；独立PWM寄存器模型的有效CCR作为oracle。
+   point_lines=[line for line in text[gate.end():].split('REF_GATE',1)[0].splitlines() if line.startswith('P1D1,')]
+   matched=0
+   for line in point_lines[:len(expected)]:
+    q=parse((line+'\r\n').encode())
+    assert q['sequence'] in expected and q['applied_ccr']==expected[q['sequence']],q
+    matched+=1
+   assert matched>=76
+   last+=1
+  assert last==4
  for report in parsed:
   if vector:
    # 四点标定：0/30/50/70%各20ms；只取每点后10ms窗口，工具不重跑控制器。
    assert report['status']=='CALIBRATION_COMPLETE' and report['accepted'] is False,report
    assert [w['duty'] for w in report['windows']]==[0,540,900,1260],report['windows']
+   assert all(w['samples'] and w['refmode']=='shadow_assumed_1nF' for w in report['windows'])
+   assert all(w['shadow_observations']==w['samples'] for w in report['windows'])
+   assert all(abs(w['offset_u_mA']-w['ref_u_mA']-w['candidate_u_mA'])<=0.11 for w in report['windows'])
    assert all(w['samples']>=8 for w in report['windows']),report['windows']
   else:
    assert report['plateau_max_q_error_mA']<=6 and report['maximum_abs_id_mA']<=2,report

@@ -16,6 +16,15 @@ static uint16_t largest_tick, window_margin;
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
 static uint16_t pending_cal_duty; /**< 已请求的点占空比tick，只在UEV安全窗口写入三路CCR。 */
 static unsigned pending_cal_point;
+static bool shadow_waiting;
+static uint16_t shadow_loaded=UINT16_MAX,shadow_preloaded;
+/* 返回同一代次最近已经确认自然UEV装入的值；漏处理更新事件时证据无效。 */
+uint16_t board_ref_active_duty(uint32_t id)
+{
+    if(id!=pending_generation || !(TIM1->BDTR & TIM_BDTR_MOE)
+        || (shadow_waiting && (TIM1->SR & TIM_SR_UIF))) {return UINT16_MAX;}
+    return shadow_loaded;
+}
 #endif
 static unsigned pending_phase; /**< 0无请求，1等零值UEV，4等单U励磁UEV，6等标定点写入UEV；旧模式2等共同低窗、3等点提交。 */
 static bool deadline_clock_ready;
@@ -116,6 +125,9 @@ void board_disable_output(void)
     output_was_enabled=false;
     stop_snapshot_needed=false;
     TIM1->BDTR &= ~TIM_BDTR_MOE;
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    shadow_waiting=false;shadow_loaded=UINT16_MAX;
+#endif
     if (had_request && deadline_clock_ready) { motor_runtime_record_gate(false,board_get_time_us()); }
     uint32_t stopped_generation=pending_generation;
     pending_phase=0u;
@@ -235,6 +247,9 @@ void TIM1_UP_IRQHandler(void)
         TIM1->DIER &= ~TIM_DIER_UIE;
 #if BOARD_SINGLE_U
 #if BOARD_DQ_CURRENT_LOOP
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+        if(shadow_waiting){shadow_loaded=shadow_preloaded;shadow_waiting=false;}
+#endif
         if (pending_phase==5u) {
             uint32_t event=0u;
             if (!board_get_update_time_us(&event) || !board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)
@@ -258,7 +273,10 @@ void TIM1_UP_IRQHandler(void)
             }
             if (!window_ok || (TIM1->SR & TIM_SR_UIF)!=0u) {
                 motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
-            } else { pending_phase=0u; }
+            } else {
+                pending_phase=0u;shadow_preloaded=pending_cal_duty;shadow_waiting=true;
+                TIM1->DIER |= TIM_DIER_UIE; /* 仅观察下一自然UEV，输出事务仍用原代次。 */
+            }
         } else
 #endif
         if (pending_phase==1u || pending_phase==4u) {
@@ -296,6 +314,9 @@ void TIM1_UP_IRQHandler(void)
                 } else {
                     pending_phase=0u;
                     motor_runtime_record_gate(true,event_us); /* 实际励磁UEV时标，而非迟到IRQ时刻。 */
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+                    shadow_loaded=BOARD_DQ_CAL_DUTY_0;
+#endif
                     record_config(DIAG_STAGE_FIFTY,pending_generation,0u); /* 本次UEV已装入第一点0%。 */
                 }
             }

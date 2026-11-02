@@ -5,6 +5,7 @@
 #include "board_config.h"
 #include "motor_runtime.h"
 #include "diag_trace.h"
+#include "ref_shadow.h"
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
@@ -29,12 +30,41 @@ static struct { uint32_t reason,sequence,t,u,v,angle;int32_t detail; } first_tri
 static current_control_state_t state,pending_state;
 static const current_control_config_t config={{0.5f,150.0f,200.0f},{0.5f,150.0f,200.0f},
     0.04f,0.0577350269f,0.00099f,0.00101f};
-static char line[192];
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+/* 四点窗口85ms，留额外采样位置；无空间时标无效，不影响原故障路径。 */
+typedef struct {uint16_t duty;int16_t ref_u,ref_v,candidate_u,candidate_v;} shadow_point_t;
+static shadow_point_t shadow_points[90];
+static ref_shadow_kernel_t shadow_kernel[4];
+static const uint16_t shadow_duties[4]={0,540,900,1260};
+static uint16_t source_duty;
+static bool shadow_ready,history_ok;
+static float ref_state;
+static volatile int16_t shadow_bench_sink;
+
+static shadow_point_t make_shadow(unsigned j,float *history,float u,float v)
+{
+    float du,dv;
+    ref_shadow_step(&shadow_kernel[j],history,&du,&dv);
+    return (shadow_point_t){shadow_duties[j],(int16_t)lroundf(du*10000.0f),
+        (int16_t)lroundf(dv*10000.0f),(int16_t)lroundf((u-du)*10000.0f),
+        (int16_t)lroundf((v-dv)*10000.0f)};
+}
+#endif
+static char line[208];
 static unsigned line_length;
 static int16_t milli(float value) { return (int16_t)lroundf(value*1000.0f); }
 
 void current_loop_init(void)
 {
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    /* Cref=1nF仅为假设，ref_tau=0，G*Rshunt=1V/A，参数仅用于shadow。 */
+    ref_shadow_parameters_t p={1e4,1e4,1.02e6,1.02e6,1e-9,12.0,1.0,1.0};
+    shadow_ready=true;
+    for(unsigned j=0;j<4;j++){
+        uint16_t d=shadow_duties[j];
+        if(!ref_shadow_prepare(&shadow_kernel[j],p,d,d,d,225u)){shadow_ready=false;}
+    }
+#endif
     used=exported=benchmark_step=0u;generation=last_sequence=last_sample_us=0u;
     calibration.source_sampling_profile=0x00030001u;calibration.zero_count=7453u;
     calibration.pole_pairs=7u;calibration.direction=1;
@@ -49,6 +79,9 @@ bool current_loop_is_ready(void) { return benchmark_step==32u && !benchmark_fail
     && calibration.direction==1 && calibration.zero_count==7453u; }
 void current_loop_begin(uint32_t next_generation,sensor_offset_t next_offset)
 {
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    ref_state=0;history_ok=shadow_ready;
+#endif
     generation=next_generation;offset=next_offset;used=exported=0u;last_sequence=last_sample_us=0u;
     action_start=0u;queued=inflight=false;trip_pending=false;first_trip.reason=0u;state=(current_control_state_t){0};pending_state=state;
     diag_trace_begin(next_generation); /* 冻结动作前样本，启动/动作段从此开始记录。 */
@@ -56,6 +89,9 @@ void current_loop_begin(uint32_t next_generation,sensor_offset_t next_offset)
 void current_loop_abort(void)
 {
     bool had_request=generation!=0u || queued || inflight;
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    ref_state=0.0f;history_ok=false;
+#endif
     generation=0u;queued=inflight=false;state=(current_control_state_t){0};pending_state=state;
     diag_trace_stop(); /* 安排有限恢复窗口；不恢复输出，不清除已记录证据。 */
     if (had_request) { header_pending=true; } /* 后续FAULT采样不能反复抢占有限记录导出。 */
@@ -77,6 +113,9 @@ void current_loop_queue(const motor_sample_t *sample)
 {
     if (!generation) { return; }
     if (queued || inflight || sample==NULL) { motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return; }
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    source_duty=board_ref_active_duty(generation);
+#endif
     mailbox=*sample;queued=true;
 }
 
@@ -86,7 +125,14 @@ void current_loop_poll(void)
         /* 前台单片计时，IRQ保持开放；包含共享单精度sin/cos/限幅的真实生产核心。 */
         current_control_state_t trial={(benchmark_step & 1u) ? 1.0f : 0.0f,(benchmark_step & 2u) ? -1.0f : 0.0f};current_control_output_t result;
         current_control_input_t input={0.01f,-0.02f,(float)benchmark_step*0.2f,0.0f,0.04f,12.0f,0.001f};
-        uint32_t began=board_get_time_us();bool ok=current_control_step_bounded(&trial,config,input,&result);
+        uint32_t began=board_get_time_us();
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+        float trial_ref=0.01f;
+        shadow_point_t shadow=make_shadow(benchmark_step%4u,&trial_ref,input.current_u_A,input.current_v_A);
+        shadow_bench_sink=shadow.ref_u;shadow_bench_sink=shadow.ref_v;
+        shadow_bench_sink=shadow.candidate_u;shadow_bench_sink=shadow.candidate_v;
+#endif
+        bool ok=current_control_step_bounded(&trial,config,input,&result);
         uint32_t elapsed=board_get_time_us()-began;
         if (elapsed>maximum_compute) { maximum_compute=elapsed; }
         if (!ok || elapsed>200u) { benchmark_failed=true;header_pending=true;return; }
@@ -95,6 +141,11 @@ void current_loop_poll(void)
     uint32_t mask=board_enter_critical();
     if (!generation || !queued || inflight) { board_leave_critical(mask);return; }
     motor_sample_t sample=mailbox;uint32_t mine=generation;queued=false;
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    uint16_t sample_duty=source_duty;
+    float next_ref_state=ref_state;
+    bool next_history_ok=history_ok;
+#endif
     current_control_state_t next=state;board_leave_critical(mask);
     uint32_t began=board_get_time_us();
     uint32_t dt=last_sample_us ? sample.current_completed_us-last_sample_us : 1000u;
@@ -112,6 +163,16 @@ void current_loop_poll(void)
     /* 闭环：扣除50%零矢量下已知的固定共模偏移。诊断构建不补偿，继续暴露原始偏移。 */
     u-=BOARD_CURRENT_CM_OFFSET_A;
     v-=BOARD_CURRENT_CM_OFFSET_A;
+#endif
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    shadow_point_t observer={UINT16_MAX,0,0,0,0};
+    if(!last_sample_us && elapsed>=500u){next_history_ok=false;}
+    unsigned j=0;
+    while(j<4u && shadow_duties[j]!=sample_duty){++j;}
+    if(j==4u || diag_trace_adc_phase()!=225u){next_history_ok=false;}
+    if(next_history_ok){
+        observer=make_shadow(j,&next_ref_state,u,v);
+    }
 #endif
     float theta=fmodf((float)((int32_t)sample.encoder.raw_angle_count-calibration.zero_count)
         *calibration.pole_pairs*calibration.direction*0.000383495197f,6.2831853072f);
@@ -147,6 +208,8 @@ void current_loop_poll(void)
     if (generation==mine && motor_runtime_current_sample_matches(mine,sample.sequence,sample.current_completed_us)) {
         uint16_t cal_duty=motor_runtime_calibration_duty(sample.current_completed_us-action.started_us);
         state=(current_control_state_t){0};pending_state=state;
+        ref_state=next_ref_state;history_ok=next_history_ok;
+        if(used<90u){shadow_points[used]=observer;}
         points[used++]=(loop_point_t){sample.current_completed_us,sample.sequence,milli(result.measured.current_d_A),
             milli(result.measured.current_q_A),0,0,0,(uint16_t)cost,0u,0u,sample.encoder.raw_angle_count,
             cal_duty,sample.raw_current_u_count,sample.raw_current_v_count};
@@ -215,6 +278,11 @@ bool current_loop_report_poll(void)
         word((uint32_t)(int32_t)point.reference);word((uint32_t)(int32_t)point.id);word((uint32_t)(int32_t)point.iq);
         word((uint32_t)(int32_t)point.vd);word((uint32_t)(int32_t)point.vq);word(point.compute);word(point.latency);word(point.flags);
         word(point.angle);word(point.duty);word(point.raw_u);word(point.raw_v);
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+        shadow_point_t s=exported<90u ? shadow_points[exported] : (shadow_point_t){UINT16_MAX,0,0,0,0};
+        word(s.duty);word((uint32_t)(int32_t)s.ref_u);word((uint32_t)(int32_t)s.ref_v);
+        word((uint32_t)(int32_t)s.candidate_u);word((uint32_t)(int32_t)s.candidate_v);
+#endif
     }
     uint16_t crc=0xffffu;for (unsigned i=0u;i<line_length;++i) { crc=crc_byte(crc,(uint8_t)line[i]); }
     static const char hex[]="0123456789ABCDEF";

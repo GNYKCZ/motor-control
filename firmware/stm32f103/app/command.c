@@ -291,7 +291,7 @@ static bool report_version(void)
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     /* 四点标定：0/30/50/70%各20ms，单次复位一次手势；ADC相位固定225us，不再对照切换。 */
-    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4\r\n";
+    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_1NF\r\n";
     size_t length=sizeof(line)-1u;
 #else
     static const char line[]="FW1," BOARD_FIRMWARE_VERSION "," FIRMWARE_MODE "\r\n";

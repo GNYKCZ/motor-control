@@ -25,10 +25,18 @@ def parse(raw):
     if not raw.endswith(b'\r\n') or not re.fullmatch(rb'P1(?:D[01]|E1),(?:[0-9A-F]{8},)+[0-9A-F]{4}\r\n',raw):
         raise ValueError('DQ frame format')
     parts=raw[:-2].split(b',');keys=HEADER if parts[0]==b'P1D0' else (TRIP if parts[0]==b'P1E1' else POINT)
+    if parts[0]==b'P1D1' and len(parts)==14:keys=POINT[:12]
+    shadow=parts[0]==b'P1D1' and len(parts)==len(POINT)+7
+    if shadow:keys=POINT+'applied_ccr ref_u_0p1mA ref_v_0p1mA candidate_u_0p1mA candidate_v_0p1mA'.split()
     if len(parts)!=len(keys)+2 or binascii.crc_hqx(raw[:-6],0xffff)!=int(parts[-1],16):raise ValueError('DQ width/CRC')
     result=dict(zip(keys,[int(p,16) for p in parts[1:-1]]));result['format']=parts[0].decode()
     for key in (('ref',) if result['format']=='P1D0' else (('detail',) if result['format']=='P1E1' else ('reference','id','iq','vd','vq'))):
         result[key]=signed(result[key])
+    if shadow:
+        for key in keys[-4:]:result[key]=signed(result[key])
+        result['refmode']='shadow_assumed_1nF'
+        if result['applied_ccr'] not in (*CAL_DUTIES,65535):raise ValueError('invalid REF duty')
+        result['ref_valid']=result['applied_ccr'] in CAL_DUTIES
     if result['format']=='P1E1' and not (1<=result['reason']<=9 and result['u']<=4095 and result['v']<=4095 and result['angle']<=16383):raise ValueError('DQ trip fields')
     return result
 
@@ -76,7 +84,8 @@ def finish_block(header,points,trip):
         return dict(status='DIAGNOSTIC_COMPLETE',accepted=False,diagnostic_only=True,configuration=header,
             points=len(points),maximum_abs_id_mA=max(abs(p['id']) for p in points),maximum_abs_iq_mA=max(abs(p['iq']) for p in points),
             calibration_verified=False,limits='Fixed equal PWM, PI never applied; this is not closed-loop acceptance')
-    if header['cfg']==0x40003:
+    if header['cfg'] in (0x40003,0x40004):
+        if header['cfg']==0x40004 and any('refmode' not in p for p in points):raise ValueError('missing REF shadow fields')
         if header['ref'] or header['zero']!=7453 or header['pole_pairs']!=7 or header['reason']!=4 or header['bench']!=32 or header['failed'] or header['compute']>200 or header['latency']:
             raise ValueError('Four-point calibration qualification')
         if not 76<=header['count']<=86 or len(points)!=header['count']:
@@ -111,6 +120,16 @@ def finish_block(header,points,trip):
                 offset_u_count=round(mean_u-zero_u,4),offset_v_count=round(mean_v-zero_v,4),
                 offset_u_mA=round((mean_u-zero_u)*NOMINAL_A_PER_COUNT*1000,3),
                 offset_v_mA=round((mean_v-zero_v)*NOMINAL_A_PER_COUNT*1000,3)))
+            if 'refmode' in subset[0]:
+                observations=[p for p in subset if p['ref_valid'] and p['applied_ccr']==duty]
+                win=windows[-1]
+                win['shadow_observations']=len(observations)
+                win['refmode']='shadow_assumed_1nF'
+                for ch in ('u','v'):
+                    win['static_candidate_'+ch+'_mA']=round(win['offset_'+ch+'_mA']-61.5,3)
+                    for key in ('ref','candidate'):
+                        win[key+'_'+ch+'_mA']=(sum(p[key+'_'+ch+'_0p1mA'] for p in observations)
+                                                /(10*len(observations)) if observations else None)
         return dict(status='CALIBRATION_COMPLETE',accepted=False,diagnostic_only=True,calibration_verified=False,
             configuration=header,points=len(points),windows=windows,
             maximum_abs_id_mA=max(abs(p['id']) for p in points),maximum_abs_iq_mA=max(abs(p['iq']) for p in points),
