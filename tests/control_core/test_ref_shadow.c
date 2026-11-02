@@ -4,8 +4,9 @@
 #include <stdio.h>
 int main(void)
 {
-    for(unsigned cap=0;cap<2;cap++)for(unsigned phase=225;phase<=250;phase+=25){
-        ref_shadow_parameters_t p={10000,10000,1020000,1020000,cap?1e-6:1e-9,12,1,0.97};
+    const double capacitances[]={1e-9,1e-8,1e-6};
+    for(unsigned cap=0;cap<3;cap++)for(unsigned phase=225;phase<=250;phase+=25){
+        ref_shadow_parameters_t p={10000,10000,1020000,1020000,capacitances[cap],12,1,0.97};
         double g=1/p.rtop+1/p.rbottom+1/p.path_u+1/p.path_v;
         double tau=p.cref/g*1e6,oracle=0;
         float state=0;

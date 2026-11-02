@@ -57,8 +57,8 @@ static int16_t milli(float value) { return (int16_t)lroundf(value*1000.0f); }
 void current_loop_init(void)
 {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-    /* Cref=1nF仅为假设，ref_tau=0，G*Rshunt=1V/A，参数仅用于shadow。 */
-    ref_shadow_parameters_t p={1e4,1e4,1.02e6,1.02e6,1e-9,12.0,1.0,1.0};
+    /* Cref=10nF仅为假设，ref_tau=0，G*Rshunt=1V/A，参数仅用于shadow。 */
+    ref_shadow_parameters_t p={1e4,1e4,1.02e6,1.02e6,1e-8,12.0,1.0,1.0};
     shadow_ready=true;
     for(unsigned j=0;j<4;j++){
         uint16_t d=shadow_duties[j];

@@ -34,7 +34,7 @@ def parse(raw):
         result[key]=signed(result[key])
     if shadow:
         for key in keys[-4:]:result[key]=signed(result[key])
-        result['refmode']='shadow_assumed_1nF'
+        result['refmode']='shadow'
         if result['applied_ccr'] not in (*CAL_DUTIES,65535):raise ValueError('invalid REF duty')
         result['ref_valid']=result['applied_ccr'] in CAL_DUTIES
     if result['format']=='P1E1' and not (1<=result['reason']<=9 and result['u']<=4095 and result['v']<=4095 and result['angle']<=16383):raise ValueError('DQ trip fields')
@@ -65,9 +65,12 @@ def analyze(header,points):
         limits='1kHz nominal currents, p7/d+1/candidate zero; tracking does not prove zero or phase order; PWM is stopped before exporting')
 
 def finish_block(header,points,trip):
+    refmode={0x40004:'shadow_assumed_1nF',0x40005:'shadow_assumed_10nF'}.get(header['cfg'])
+    if refmode and any(p.get('refmode')!='shadow' for p in points):raise ValueError('missing REF shadow fields')
+    if not refmode and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
     if header['fault'] or header['reason'] in (5,6):
         names={1:'raw_u',2:'raw_v',3:'inferred_w',4:'adc_endpoint',5:'sequence',6:'movement',7:'id',8:'iq',9:'q_tracking'}
-        return dict(status='FAULT' if header['fault'] else 'STOPPED',accepted=False,configuration=header,
+        return dict(status='FAULT' if header['fault'] else 'STOPPED',accepted=False,configuration=header,refmode=refmode,
             first_trip=trip,first_trip_name=names.get(trip['reason']) if trip else 'unavailable',
             trace_records=len(points),trace_index_complete=len(points)==header['count'] and [p['index'] for p in points]==list(range(len(points))),
             calibration_verified=False,limits='Diagnostic fault block; does not pass250ms tracking acceptance')
@@ -84,8 +87,7 @@ def finish_block(header,points,trip):
         return dict(status='DIAGNOSTIC_COMPLETE',accepted=False,diagnostic_only=True,configuration=header,
             points=len(points),maximum_abs_id_mA=max(abs(p['id']) for p in points),maximum_abs_iq_mA=max(abs(p['iq']) for p in points),
             calibration_verified=False,limits='Fixed equal PWM, PI never applied; this is not closed-loop acceptance')
-    if header['cfg'] in (0x40003,0x40004):
-        if header['cfg']==0x40004 and any('refmode' not in p for p in points):raise ValueError('missing REF shadow fields')
+    if header['cfg']==0x40003 or refmode:
         if header['ref'] or header['zero']!=7453 or header['pole_pairs']!=7 or header['reason']!=4 or header['bench']!=32 or header['failed'] or header['compute']>200 or header['latency']:
             raise ValueError('Four-point calibration qualification')
         if not 76<=header['count']<=86 or len(points)!=header['count']:
@@ -124,13 +126,13 @@ def finish_block(header,points,trip):
                 observations=[p for p in subset if p['ref_valid'] and p['applied_ccr']==duty]
                 win=windows[-1]
                 win['shadow_observations']=len(observations)
-                win['refmode']='shadow_assumed_1nF'
+                win['refmode']=refmode
                 for ch in ('u','v'):
                     win['static_candidate_'+ch+'_mA']=round(win['offset_'+ch+'_mA']-61.5,3)
                     for key in ('ref','candidate'):
                         win[key+'_'+ch+'_mA']=(sum(p[key+'_'+ch+'_0p1mA'] for p in observations)
                                                 /(10*len(observations)) if observations else None)
-        return dict(status='CALIBRATION_COMPLETE',accepted=False,diagnostic_only=True,calibration_verified=False,
+        return dict(status='CALIBRATION_COMPLETE',refmode=refmode,accepted=False,diagnostic_only=True,calibration_verified=False,
             configuration=header,points=len(points),windows=windows,
             maximum_abs_id_mA=max(abs(p['id']) for p in points),maximum_abs_iq_mA=max(abs(p['iq']) for p in points),
             note='M2: fit offset=b0+k*duty over the 10..20ms windows; mA uses nominal gain only',

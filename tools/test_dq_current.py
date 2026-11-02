@@ -75,13 +75,27 @@ for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0
    # 四点标定：0/30/50/70%各20ms；只取每点后10ms窗口，工具不重跑控制器。
    assert report['status']=='CALIBRATION_COMPLETE' and report['accepted'] is False,report
    assert [w['duty'] for w in report['windows']]==[0,540,900,1260],report['windows']
-   assert all(w['samples'] and w['refmode']=='shadow_assumed_1nF' for w in report['windows'])
+   assert all(w['samples'] and w['refmode']=='shadow_assumed_10nF' for w in report['windows'])
+   # 10nF名义对称载波下50%/225us孔径平均约56.1mA；识别只改横幅而实际沿用1nF的回归。
+   assert all(abs(report['windows'][2][key]-56.1)<=0.1 for key in ('ref_u_mA','ref_v_mA'))
+   assert report['configuration']['cfg']==0x40005 and report['refmode']=='shadow_assumed_10nF'
    assert all(w['shadow_observations']==w['samples'] for w in report['windows'])
    assert all(abs(w['offset_u_mA']-w['ref_u_mA']-w['candidate_u_mA'])<=0.11 for w in report['windows'])
    assert all(w['samples']>=8 for w in report['windows']),report['windows']
   else:
    assert report['plateau_max_q_error_mA']<=6 and report['maximum_abs_id_mA']<=2,report
   assert report['configuration']['ref']==reference
+ if vector:
+  # 相同的P1D1布局由CRC头帧确定假设；独立点没有参数身份。
+  current=next(line for line in text.splitlines() if line.startswith('P1D1,'))
+  assert parse((current+'\r\n').encode())['refmode']=='shadow'
+  legacy=[]
+  for line in text.splitlines():
+   if line.startswith('P1D0,00040005,'):
+    body=line.rsplit(',',1)[0].replace('P1D0,00040005,','P1D0,00040004,')+','
+    line=body+'%04X'%binascii.crc_hqx(body.encode(),0xffff)
+   legacy.append(line)
+  assert all(w['refmode']=='shadow_assumed_1nF' for old in reports(('\r\n'.join(legacy)+'\r\n').encode()) for w in old['windows'])
  frame=next(line+'\r\n' for line in text.splitlines() if line.startswith('P1D1,'))
  damaged=bytearray(frame.encode());damaged[8]=ord('F') if damaged[8]!=ord('F') else ord('0')
  try:parse(bytes(damaged));raise AssertionError('corruption accepted')
@@ -137,6 +151,9 @@ for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0
   # 通用采集不能把原始记录帧当成无效行。
   for phase in ('LOW225','HIGH250'):
    assert parse_line(('FW1,01-13-07,DQ_VEC0_'+phase+'\r\n').encode())['mode'].endswith(phase)
+  for cap in ('1NF','10NF'):
+   mode='DQ_VEC0_CAL4_REF_SHADOW_'+cap
+   assert parse_line(('FW1,02-13-16,'+mode+'\r\n').encode())['mode']==mode
   assert parse_line(b'FW1,01-22-30,DQ_VEC0_CAL4\r\n')['mode']=='DQ_VEC0_CAL4'
   assert parse_line(([line for line in wire.splitlines() if line.startswith('P1T')][0]+'\r\n').encode())['format']=='P1T0'
   damaged=bytearray(wire.encode());spot=damaged.find(b'P1T1,');damaged[spot+6]=ord('F') if damaged[spot+6]!=ord('F') else ord('0')
