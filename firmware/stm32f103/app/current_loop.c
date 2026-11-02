@@ -28,8 +28,10 @@ static volatile bool queued,inflight,benchmark_failed;
 static volatile bool header_pending,trip_pending;
 static struct { uint32_t reason,sequence,t,u,v,angle;int32_t detail; } first_trip;
 static current_control_state_t state,pending_state;
+#if !BOARD_DQ_VECTOR_DIAGNOSTIC
 static const current_control_config_t config={{0.5f,150.0f,200.0f},{0.5f,150.0f,200.0f},
     0.04f,0.0577350269f,0.00099f,0.00101f};
+#endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
 /* 四点窗口85ms，留额外采样位置；无空间时标无效，不影响原故障路径。 */
 typedef struct {uint16_t duty;int16_t ref_u,ref_v,candidate_u,candidate_v;} shadow_point_t;
@@ -132,7 +134,14 @@ void current_loop_poll(void)
         shadow_bench_sink=shadow.ref_u;shadow_bench_sink=shadow.ref_v;
         shadow_bench_sink=shadow.candidate_u;shadow_bench_sink=shadow.candidate_v;
 #endif
+        #if BOARD_DQ_VECTOR_DIAGNOSTIC
+        bool ok=ref_shadow_observe(input.current_u_A,input.current_v_A,(benchmark_step*529u)%16384u,7453u,7u,
+            &result.measured.current_d_A,&result.measured.current_q_A);
+        shadow_bench_sink=milli(result.measured.current_d_A);shadow_bench_sink=milli(result.measured.current_q_A);
+        (void)trial;
+#else
         bool ok=current_control_step_bounded(&trial,config,input,&result);
+#endif
         uint32_t elapsed=board_get_time_us()-began;
         if (elapsed>maximum_compute) { maximum_compute=elapsed; }
         if (!ok || elapsed>200u) { benchmark_failed=true;header_pending=true;return; }
@@ -174,11 +183,20 @@ void current_loop_poll(void)
         observer=make_shadow(j,&next_ref_state,u,v);
     }
 #endif
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    current_control_output_t result={0};
+    bool ok=ref_shadow_observe(u,v,sample.encoder.raw_angle_count,calibration.zero_count,calibration.pole_pairs,
+        &result.measured.current_d_A,&result.measured.current_q_A);
+    /* 将动作记录用到的dq量化也包括在准备基准和动作计时内。 */
+    int16_t observed_d=milli(result.measured.current_d_A),observed_q=milli(result.measured.current_q_A);
+    (void)ramp;(void)next;
+#else
     float theta=fmodf((float)((int32_t)sample.encoder.raw_angle_count-calibration.zero_count)
         *calibration.pole_pairs*calibration.direction*0.000383495197f,6.2831853072f);
     if (theta<0.0f) { theta+=6.2831853072f; }
     current_control_input_t input={u,v,theta,0.0f,(float)BOARD_DQ_REFERENCE_MA*0.001f*ramp,12.0f,(float)dt*0.000001f};
     current_control_output_t result;bool ok=current_control_step_bounded(&next,config,input,&result);
+#endif
     uint32_t computed=board_get_time_us();uint32_t cost=computed-began;
     if (cost>maximum_compute) { maximum_compute=cost; }
     mask=board_enter_critical();
@@ -210,13 +228,13 @@ void current_loop_poll(void)
         state=(current_control_state_t){0};pending_state=state;
         ref_state=next_ref_state;history_ok=next_history_ok;
         if(used<90u){shadow_points[used]=observer;}
-        points[used++]=(loop_point_t){sample.current_completed_us,sample.sequence,milli(result.measured.current_d_A),
-            milli(result.measured.current_q_A),0,0,0,(uint16_t)cost,0u,0u,sample.encoder.raw_angle_count,
+        points[used++]=(loop_point_t){sample.current_completed_us,sample.sequence,observed_d,
+            observed_q,0,0,0,(uint16_t)cost,0u,0u,sample.encoder.raw_angle_count,
             cal_duty,sample.raw_current_u_count,sample.raw_current_v_count};
         last_sequence=sample.sequence;last_sample_us=sample.current_completed_us;action_start=action.started_us;
     }
     board_leave_critical(mask);return;
-#endif
+#else
     board_pwm_ticks_t ticks={(uint16_t)lroundf(result.modulation.duty_u*1800.0f),
         (uint16_t)lroundf(result.modulation.duty_v*1800.0f),(uint16_t)lroundf(result.modulation.duty_w*1800.0f),144u};
     mask=board_enter_critical();
@@ -231,6 +249,7 @@ void current_loop_poll(void)
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
     } else { last_sequence=sample.sequence;last_sample_us=sample.current_completed_us;action_start=action.started_us; }
     board_leave_critical(mask);
+#endif
 }
 
 bool current_loop_applied(uint32_t mine,uint32_t sequence,uint32_t event_us)

@@ -55,6 +55,7 @@ print('PASS production boot phase: reset selection 225/250us, ADC armed only aft
 # 同一生产选择函数，模拟毫秒计数和按键，command_poll必须持续服务。
 main=(root/'firmware/stm32f103/Core/Src/main.c').read_text(encoding='utf8')
 selection=main.split('static uint16_t select_adc_phase(void)',1)[1].split('\n}\n',1)[0]
+settle=main.split('static void wait_adc_preparation(void)',1)[1].split('\n}\n',1)[0]
 selection_fixture=r'''
 #include <stdint.h>
 #include <stdbool.h>
@@ -77,11 +78,15 @@ static bool board_start_serial_write(const char*p,unsigned n){(void)p;(void)n;++
 static uint16_t select_adc_phase(void)
 '''+selection+r'''
 }
+static void wait_adc_preparation(void)
+'''+settle+r'''
+}
 int main(void){
  for(unsigned k=0;k<3;k++){
   tick=polls=notice=0;gpio.IDR=0;hold=k==0 ? 40u : (k==1 ? 799u:800u);
   assert(select_adc_phase()==(hold>=800u ? 250u:225u));
   assert(polls>hold && notice==1u);
+  unsigned selected_at=tick;wait_adc_preparation();assert(tick-selected_at>=200u);
  }
 }
 '''
@@ -90,3 +95,6 @@ exe=out/'phase_select.exe'
 subprocess.run([str(gcc),'-std=c11','-Wall','-Wextra','-Werror',str(path),'-o',str(exe)],check=True,env=env)
 subprocess.run([str(exe)],check=True,env=env)
 print('PASS production PA12 choice: initial press ignored, 40/799ms LOW, 800ms HIGH; foreground commands serviced')
+
+assert main.index('diag_trace_set_adc_phase(select_adc_phase())') < main.index('wait_adc_preparation();') < main.index('motor_runtime_finish_boot(true)') < main.index('if (!board_start_sampling())')
+print('PASS settling precedes boot sample deadline; first-frame limit unchanged')

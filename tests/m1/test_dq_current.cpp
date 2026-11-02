@@ -77,6 +77,21 @@ int main(int argc,char **argv)
     button_steps(false,600u);button_steps(true,25u);button_steps(false,25u);
     CHECK(enables==0u);check_closed();
 #endif
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    /* 首帧期限只计算ADC启动后的时间，不计用户选择等待；STOP取消不清除。 */
+    reset();motor_runtime_init();command_init();
+    now_us+=3500000u; /* 人工模式选择3.5秒，尚未finish_boot。 */
+    motor_runtime_finish_boot(true);sample(true,2027u,2028u);
+    CHECK(!(status().fault_flags & MOTOR_FAULT_SAMPLE));check_closed();
+    reset();motor_runtime_init();command_init();now_us+=3500000u;
+    for(unsigned i=0;i<std::strlen(select_stop);i++)command_receive_byte((uint8_t)select_stop[i],now_us);
+    motor_runtime_finish_boot(true);command_enable_local_flow();sample(true,2027u,2028u);
+    button_steps(false,600u);button_steps(true,25u);button_steps(false,25u);
+    CHECK(enables==0u);check_closed();
+    reset();motor_runtime_init();command_init();motor_runtime_finish_boot(true);
+    now_us+=BOARD_BOOT_SAMPLE_LIMIT_US+1u;sample(true,2027u,2028u);
+    CHECK(status().fault_flags & MOTOR_FAULT_SAMPLE);check_closed();
+#endif
     for (uint16_t angle : {0u,4096u,7453u,16000u}) {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
         boot_phase_us=(argc>1 && argv[1][0]=='H') ? 250u : 225u;

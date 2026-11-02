@@ -84,6 +84,18 @@ static inline int16_t ref_shadow_record(float amps)
     return (int16_t)n;
 }
 
+/* 诊断只观察电流，不求PI或SVPWM。整数电角计数回绕与p7/d+1候选一致。 */
+static inline bool ref_shadow_observe(float u,float v,unsigned raw,unsigned zero,unsigned poles,float *d,float *q)
+{
+    if(!(u>=-0.2f && u<=0.2f && v>=-0.2f && v<=0.2f) || raw>16383u || zero>16383u || poles!=7u)return false;
+    int32_t count=((int32_t)raw-(int32_t)zero)*(int32_t)poles;
+    count%=16384;if(count<0)count+=16384;
+    float theta=(float)count*0.000383495197f;
+    float sn=sinf(theta),cs=cosf(theta),beta=(u+2.0f*v)*0.5773502692f;
+    *d=u*cs+beta*sn;*q=-u*sn+beta*cs;
+    return true;
+}
+
 /* 由已经生效的三路CCR与本次ADC孔径选定kernel，每1ms只需乘加。 */
 static inline void ref_shadow_step(const ref_shadow_kernel_t *k,float *state,float *u_A,float *v_A)
 {

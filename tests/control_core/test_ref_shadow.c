@@ -10,6 +10,17 @@ int main(void)
         float values[]={a,nextafterf(a,-INFINITY),nextafterf(a,INFINITY)};
         for(unsigned j=0;j<3;j++)assert(ref_shadow_record(values[j])==lroundf(values[j]*10000.0f));
     }
+    for(unsigned raw=0;raw<16384;raw++){
+        for(int j=-2;j<=2;j++){
+            float u=j*0.08f,v=(2-j)*0.04f,d=0,q=0;
+            assert(ref_shadow_observe(u,v,raw,7453,7,&d,&q));
+            double theta=((int)raw-7453)*7*6.2831853071795864769/16384.0;
+            double beta=(u+2.0*v)/sqrt(3.0);
+            assert(fabs(d-(u*cos(theta)+beta*sin(theta)))<2e-6);
+            assert(fabs(q-(-u*sin(theta)+beta*cos(theta)))<2e-6);
+        }
+    }
+    {float d,q;assert(!ref_shadow_observe(NAN,0,0,0,7,&d,&q));assert(!ref_shadow_observe(0,0,16384,0,7,&d,&q));}
     const double capacitances[]={1e-9,1e-8,1e-6};
     for(unsigned cap=0;cap<3;cap++)for(unsigned phase=225;phase<=250;phase+=25){
         ref_shadow_parameters_t p={10000,10000,1020000,1020000,capacitances[cap],12,1,0.97};

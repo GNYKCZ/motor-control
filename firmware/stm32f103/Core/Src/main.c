@@ -1,5 +1,5 @@
 /* USER CODE BEGIN Header */
-/* Firmware version: 02-13-57 | 2026-11-02 13:57 Asia/Shanghai */
+/* Firmware version: 02-14-10 | 2026-11-02 14:10 Asia/Shanghai */
 /**
   ******************************************************************************
   * @file           : main.c
@@ -86,8 +86,15 @@ static uint16_t select_adc_phase(void)
         else if(stage==2u && !raw)return changed-pressed_at>=800u ? 250u : 225u;
     }
 }
+static void wait_adc_preparation(void)
+{
+    uint32_t released_since=HAL_GetTick();
+    while (HAL_GetTick()-released_since<200u) {
+        (void)command_poll(board_get_time_us());
+        if ((GPIOA->IDR & GPIO_PIN_12)==0u)released_since=HAL_GetTick();
+    }
+}
 #endif
-
 
 /* USER CODE END 0 */
 
@@ -134,11 +141,13 @@ int main(void)
   /* USER CODE BEGIN 2 */
   /* 生成 init 只配置设备；board 完成校准和事件起动，仍无 PWM 使能。 */
   bool ready = board_initialize_devices();
-  motor_runtime_finish_boot(ready);
-  if (!ready) { Error_Handler(); }
+  if (!ready) { motor_runtime_finish_boot(false); Error_Handler(); }
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
   diag_trace_set_adc_phase(select_adc_phase());
+  /* 选择后至少稳定释放200ms再启动采样；准备期间仍处理STOP。 */
+  wait_adc_preparation();
 #endif
+  motor_runtime_finish_boot(true); /* 首帧期限从用户选择完成后开始，仍为10ms。 */
   if (!board_start_sampling()) {
     motor_runtime_latch_fault(MOTOR_FAULT_INITIALIZATION);
   }
