@@ -71,11 +71,10 @@ static inline bool ref_shadow_prepare(ref_shadow_kernel_t *k,ref_shadow_paramete
     return isfinite(k->end_bias)&&isfinite(k->aperture_bias)&&isfinite(k->amps_per_volt_u)&&isfinite(k->amps_per_volt_v);
 }
 
-/* 0.1mA记录量化：先截断再比较余数，避免float加0.5在半整数邻域二次舍入。
+/* 有限域half-away量化：先截断再比较余数，避免float加0.5在半整数邻域二次舍入。
  * 有界饱和保证转换安全；控制计算不用该记录值。 */
-static inline int16_t ref_shadow_record(float amps)
+static inline int16_t ref_round_i16(float x)
 {
-    float x=amps*10000.0f;
     if(!(x>=-32768.0f && x<=32767.0f))return x<0 ? INT16_MIN : INT16_MAX;
     int32_t n=(int32_t)x;
     float remainder=x-(float)n;
@@ -83,6 +82,9 @@ static inline int16_t ref_shadow_record(float amps)
     else if(remainder<=-0.5f)--n;
     return (int16_t)n;
 }
+
+static inline int16_t ref_shadow_record(float amps)
+{ return ref_round_i16(amps*10000.0f); }
 
 /* 诊断只观察电流，不求PI或SVPWM。整数电角计数回绕与p7/d+1候选一致。 */
 static inline bool ref_shadow_observe(float u,float v,unsigned raw,unsigned zero,unsigned poles,float *d,float *q)

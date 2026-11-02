@@ -15,6 +15,12 @@ def loop_header(source):
 (out/'dq_production_loop.h').write_text(loop_header((fw/'Core/Src/main.c').read_text(encoding='utf-8')),encoding='utf-8')
 old_main=subprocess.check_output(['git','show','ca5bf7a206c63e75685a6624cec80428922412f9:firmware/stm32f103/Core/Src/main.c'],cwd=r,text=True)
 (out/'dq_production_loop_old.h').write_text(loop_header(old_main),encoding='utf-8')
+# 计时覆盖契约：真实生产函数里快照量化、dq检查和代次检查均必须早于末次cost读取。
+production=(fw/'app/current_loop.c').read_text(encoding='utf-8')
+assert production.index('loop_point_t prepared=') < production.index('uint32_t computed=')
+assert production.index('elapsed>100000u') < production.index('uint32_t computed=')
+assert production.index('bool still_current=') < production.index('uint32_t computed=')
+assert production.index('loop_point_t prepared=') < production.index('mask=board_enter_critical();',production.index('loop_point_t prepared='))
 steps=[]
 inputs=[r/'tests/m1/test_ref_current.cpp',*sources,fw/'board/board_pwm.c',fw/'Core/Src/main.c',fw/'Core/Src/tim.c',fw/'m1_sampling.ioc',fw/'project_sources.json',r/'docs/dq_current_loop.md',r/'tests/m1/test_pwm_gate.cpp',r/'tests/m1/test_dq_current.cpp',r/'tests/control_core/test_current_control_bounded.c',Path(__file__),r/'tools/dq_report.py',r/'tools/sensor_capture.py']
 inputs+=list((fw/'app').glob('*.h'))+list((fw/'board').glob('*.h'))+list((r/'control_core').glob('*.h'))+list(model.glob('*.h'))
@@ -37,6 +43,8 @@ oracle=out/'bounded_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic','-I',r/'control_core',r/'control_core/current_control.c',r/'control_core/foc_math.c',r/'tests/control_core/test_current_control_bounded.c','-lm','-o',oracle])
 print(run([oracle]).strip())
 assert parse_line(b"P1F1,FAILED_CONTROL_TIMING\r\n")["hint"]=="FAILED_CONTROL_TIMING"
+assert parse_line(b"FW1,02-16-55,DQ_REF_ZERO_10NF_ADC250\r\n")
+assert parse_line(b"FW1,02-16-41,DQ_REF_ZERO_10NF_HIGH250\r\n")
 ref_oracle=out/'ref_kcl_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-I',r/'control_core',r/'tests/control_core/test_ref_shadow.c','-lm','-o',ref_oracle])
 print(run([ref_oracle]).strip())

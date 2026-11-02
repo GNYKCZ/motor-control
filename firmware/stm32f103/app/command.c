@@ -300,7 +300,7 @@ static bool report_version(void)
     const char *line=phase==250u ? high : (phase==225u ? low : invalid);
     size_t length=strlen(line);
 #elif BOARD_REF_CURRENT_LOOP
-    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_ZERO_10NF_HIGH250\r\n";
+    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_ZERO_10NF_ADC250\r\n";
     size_t length=sizeof(line)-1u;
 #else
     static const char line[]="FW1," BOARD_FIRMWARE_VERSION "," FIRMWARE_MODE "\r\n";

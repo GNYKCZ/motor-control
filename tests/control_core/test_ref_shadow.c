@@ -9,7 +9,11 @@ int main(void)
         float a=((float)n+0.5f)/10000.0f;
         float values[]={a,nextafterf(a,-INFINITY),nextafterf(a,INFINITY)};
         for(unsigned j=0;j<3;j++)assert(ref_shadow_record(values[j])==lroundf(values[j]*10000.0f));
+        float half=(float)n+0.5f;
+        float exact[]={half,nextafterf(half,-INFINITY),nextafterf(half,INFINITY)};
+        for(unsigned j=0;j<3;j++)assert(ref_round_i16(exact[j])==lround((double)exact[j]));
     }
+    assert(ref_round_i16(NAN)==INT16_MAX && ref_round_i16(INFINITY)==INT16_MAX && ref_round_i16(-INFINITY)==INT16_MIN);
     for(unsigned raw=0;raw<16384;raw++){
         for(int j=-2;j<=2;j++){
             float u=j*0.08f,v=(2-j)*0.04f,d=0,q=0;

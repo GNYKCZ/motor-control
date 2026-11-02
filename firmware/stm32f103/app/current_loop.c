@@ -60,7 +60,13 @@ static ref_record_t ref_records[TRACE_COUNT],ref_candidate;
 #endif
 static char line[232];
 static unsigned line_length;
-static int16_t milli(float value) { return (int16_t)lroundf(value*1000.0f); }
+static int16_t milli(float value) {
+#if BOARD_REF_CURRENT_LOOP
+    return ref_round_i16(value*1000.0f);
+#else
+    return (int16_t)lroundf(value*1000.0f);
+#endif
+}
 
 void current_loop_init(void)
 {
@@ -235,15 +241,23 @@ void current_loop_poll(void)
     current_control_input_t input={u,v,theta,0.0f,(float)BOARD_DQ_REFERENCE_MA*0.001f*ramp,12.0f,(float)dt*0.000001f};
     current_control_output_t result;bool ok=current_control_step_bounded(&next,config,input,&result);
 #endif
-    uint32_t computed=board_get_time_us();uint32_t cost=computed-began;
-    if (cost>maximum_compute) { maximum_compute=cost; }
-    mask=board_enter_critical();
-    bool still_current=generation==mine && motor_runtime_current_is_active(mine);
-    board_leave_critical(mask);
-    if (!still_current) { return; }
-    if (!ok || cost>200u || computed-sample.current_completed_us>450u || used>=TRACE_COUNT) {
+    if(!ok){motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;}
+#if BOARD_REF_CURRENT_LOOP
+    /* 失败的core没有可供量化的输出。所有成功路径量化必须在计时结束前完成。 */
+    board_pwm_ticks_t ticks={(uint16_t)ref_round_i16(result.modulation.duty_u*1800.0f),
+        (uint16_t)ref_round_i16(result.modulation.duty_v*1800.0f),
+        (uint16_t)ref_round_i16(result.modulation.duty_w*1800.0f),144u};
+    loop_point_t prepared={sample.current_completed_us,sample.sequence,milli(result.measured.current_d_A),
+        milli(result.measured.current_q_A),milli(input.reference_q_A),milli(result.modulation.limited_voltage_d_V),
+        milli(result.modulation.limited_voltage_q_V),0u,0u,(uint16_t)result.modulation.is_voltage_limited,
+        sample.encoder.raw_angle_count,0u,sample.raw_current_u_count,sample.raw_current_v_count};
+    /* 这些检查也属于提交前工作；越界绝不通过整数转换折回有效CCR。 */
+    if(!(result.modulation.duty_u>=0.0f && result.modulation.duty_u<=1.0f
+        && result.modulation.duty_v>=0.0f && result.modulation.duty_v<=1.0f
+        && result.modulation.duty_w>=0.0f && result.modulation.duty_w<=1.0f)){
         motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;
     }
+#endif
 #if !BOARD_DQ_VECTOR_DIAGNOSTIC
     /* 闭环构建：dq绝对值只作硬件保护(1.2A≈80%额定)，不再是80mA实验诊断线；
      * 跟踪误差40mA保留，只在100ms后判，避免过渡期误触发。
@@ -257,6 +271,16 @@ void current_loop_poll(void)
         motor_runtime_latch_fault(MOTOR_FAULT_EXPERIMENT);return;
     }
 #endif
+    mask=board_enter_critical();
+    bool still_current=generation==mine && motor_runtime_current_is_active(mine);
+    board_leave_critical(mask);
+    if (!still_current) { return; }
+    uint32_t computed=board_get_time_us();uint32_t cost=computed-began;
+    if (cost>maximum_compute) { maximum_compute=cost; }
+    if (cost>200u || computed-sample.current_completed_us>450u || used>=TRACE_COUNT) {
+        motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;
+    }
+
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     /* 四点标定：只取当前坐标与原始计数；不采用PI计算的电压或积分，不再提交三相CCR更新。
      * 动作内占空比由motor_runtime按样本时间逐点切换，记录latency0表示没有新的控制提交。 */
@@ -273,18 +297,24 @@ void current_loop_poll(void)
     }
     board_leave_critical(mask);return;
 #else
+#if !BOARD_REF_CURRENT_LOOP
     board_pwm_ticks_t ticks={(uint16_t)lroundf(result.modulation.duty_u*1800.0f),
         (uint16_t)lroundf(result.modulation.duty_v*1800.0f),(uint16_t)lroundf(result.modulation.duty_w*1800.0f),144u};
+#endif
     mask=board_enter_critical();
     if (generation!=mine || !motor_runtime_current_is_active(mine)) { board_leave_critical(mask);return; }
 #if BOARD_REF_CURRENT_LOOP
     live_ref_state=ref_next;ref_candidate=record;
 #endif
     pending_state=next;requested_sequence=sample.sequence;
+#if BOARD_REF_CURRENT_LOOP
+    prepared.compute=(uint16_t)cost;candidate_point=prepared;
+#else
     candidate_point=(loop_point_t){sample.current_completed_us,sample.sequence,milli(result.measured.current_d_A),
         milli(result.measured.current_q_A),milli(input.reference_q_A),milli(result.modulation.limited_voltage_d_V),
         milli(result.modulation.limited_voltage_q_V),(uint16_t)cost,0u,(uint16_t)result.modulation.is_voltage_limited,
         sample.encoder.raw_angle_count,0u,sample.raw_current_u_count,sample.raw_current_v_count};
+#endif
     inflight=true;
     if (!board_submit_current(ticks,mine,sample.sequence,sample.current_completed_us)) {
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);

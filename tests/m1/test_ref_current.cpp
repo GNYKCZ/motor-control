@@ -87,5 +87,14 @@ int main(){ (void)&dq_frame;
  dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
  timer_tick(252u);sample(true,2100,2100);clock_step=201u;current_loop_poll();clock_step=0;
  CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed();
+ dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
+ timer_tick(252u);sample(true,2027,2028);
+ /* 真实board_submit在自然UEV后501us拒绝，不能靠compute记录掩盖迟到。 */
+ mask=1u;uint32_t active_generation=0u;for(uint32_t k=1u;k<100u;k++)if(motor_runtime_current_is_active(k))active_generation=k;
+ CHECK(active_generation!=0u);
+ motor_log_snapshot_t snap;CHECK(motor_runtime_read_reply(&snap,&action));CHECK(motor_runtime_current_sample_matches(active_generation,snap.sequence,snap.completed_us));
+ mask=0u;timer_tick(249u);mask=1u;
+ CHECK(!board_submit_current(board_pwm_ticks_t{900u,900u,900u,144u},active_generation,snap.sequence,snap.completed_us));
+ mask=0u;motor_runtime_stop();check_closed();
  puts("PASS REF zero loop: independent 25ns REF injection, unequal UVW, 250ms deadline");
 }
