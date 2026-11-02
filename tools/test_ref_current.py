@@ -57,4 +57,3 @@ for reference,vector in ((0,0),):
  assert all(p['ref_u_0p1mA']>500 and abs(p['id'])<2 and abs(p['iq'])<2 for p in points)
  evidence['result']='PASS';previous.write_text(json.dumps(evidence,indent=2)+'\n')
  (out/'trace.txt').write_text(text)
-
