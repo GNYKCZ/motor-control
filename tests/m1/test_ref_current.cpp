@@ -104,6 +104,21 @@ int main(){ (void)&dq_frame;
  motor_log_snapshot_t snap;CHECK(motor_runtime_read_reply(&snap,&action));CHECK(motor_runtime_current_sample_matches(active_generation,snap.sequence,snap.completed_us));
  mask=0u;timer_tick(249u);mask=1u;
  CHECK(!board_submit_current(board_pwm_ticks_t{900u,900u,900u,144u},active_generation,snap.sequence,snap.completed_us));
- mask=0u;motor_runtime_stop();check_closed();
+ mask=0u;check_closed();
+ motor_runtime_stop();current_loop_abort();current_loop_device_failure(99u,99u,99u,99u); /* abort和后续失败都不能覆盖首次。 */
+ capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;
+ CHECK(count_flow("P1K1,")==1u);
+ for(unsigned k=0;k<flow_count;k++)if(!std::strncmp(flow_lines[k],"P1K1,",5u)){
+  CHECK(!std::strncmp(flow_lines[k],"P1K1,00040007,00000006,",23u));std::fputs(flow_lines[k],stderr);
+ }
+ CHECK(!current_loop_report_poll());
+ dq_prepare();timer_tick(252u);sample(true,2027,2028);ccr_write_delay=21u;current_loop_poll();ccr_write_delay=0u;
+ CHECK(status().state==MOTOR_RUNTIME_FAULT);check_closed();
+ capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;
+ CHECK(count_flow("P1K1,")==1u);
+ for(unsigned k=0;k<flow_count;k++)if(!std::strncmp(flow_lines[k],"P1K1,",5u)){
+  CHECK(!std::strncmp(flow_lines[k],"P1K1,00040007,0000000C,",23u));std::fputs(flow_lines[k],stderr);
+ }
+ reset();capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;CHECK(count_flow("P1K1,")==0u);
  puts("PASS REF zero loop: independent 25ns REF injection, unequal UVW, 250ms deadline");
 }

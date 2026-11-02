@@ -59,8 +59,10 @@ void pwm_model_access(unsigned, bool)
     injecting=false;
 }
 
+static uint32_t ccr_write_delay;
 void pwm_model_written(unsigned id, uint32_t value)
 {
+    if(id==R_CCR3)now_us+=ccr_write_delay;
     if (id==R_EGR) { ++ug_writes; }
     if (id==R_BDTR && (value & TIM_BDTR_MOE)) {
         ++enables;
@@ -94,6 +96,7 @@ void board_leave_critical(uint32_t old)
 }
 uint32_t board_get_time_us(void) { if (advancing_ticks) { advance_timer(36u); } uint32_t old=now_us;now_us+=clock_step;return old; }
 uint32_t board_get_time_us_locked(void) { CHECK(mask==1u);return board_get_time_us(); }
+uint32_t board_update_reject_detail(void){return (3u<<24)|(now_us-update_us);}
 bool board_get_update_time_us(uint32_t *event) {
     CHECK(mask==1u);uint32_t before=board_get_time_us_locked();
     uint32_t after=board_get_time_us_locked();

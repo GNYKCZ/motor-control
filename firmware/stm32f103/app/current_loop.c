@@ -26,6 +26,15 @@ static struct { uint32_t source_sampling_profile; uint16_t zero_count; uint8_t p
 static motor_sample_t mailbox;
 static volatile bool queued,inflight,benchmark_failed;
 static volatile bool header_pending,trip_pending;
+static struct {uint32_t reason,sequence,t,detail;} device_failure;
+static bool device_pending;
+void current_loop_device_failure(unsigned reason,uint32_t sequence,uint32_t device_us,uint32_t detail)
+{
+    uint32_t mask=board_enter_critical();
+    if(!device_failure.reason){device_failure.reason=reason;device_failure.sequence=sequence;
+        device_failure.t=device_us;device_failure.detail=detail;device_pending=true;}
+    board_leave_critical(mask);
+}
 static struct { uint32_t reason,sequence,t,u,v,angle;int32_t detail; } first_trip;
 static current_control_state_t state,pending_state;
 #if !BOARD_DQ_VECTOR_DIAGNOSTIC
@@ -89,6 +98,7 @@ void current_loop_init(void)
         ref_gain=k.end_gain;ref_ap_gain=k.aperture_gain;
     }
 #endif
+    device_failure.reason=0u;device_pending=false;
     used=exported=benchmark_step=0u;generation=last_sequence=last_sample_us=0u;
     calibration.source_sampling_profile=0x00030001u;calibration.zero_count=7453u;
     calibration.pole_pairs=7u;calibration.direction=1;
@@ -360,10 +370,14 @@ static void word(uint32_t value)
 bool current_loop_report_poll(void)
 {
     if (motor_runtime_output_is_busy() || board_serial_is_busy()) { return false; }
-    if (!header_pending && !trip_pending && exported>=used && !diag_trace_pending()) { return false; }
-    bool sending_header=header_pending,sending_trip=!sending_header && trip_pending;
+    if (!device_pending && !header_pending && !trip_pending && exported>=used && !diag_trace_pending()) { return false; }
+    bool sending_device=device_pending;
+    bool sending_header=!sending_device && header_pending,sending_trip=!sending_device && !sending_header && trip_pending;
     line_length=5u;
-    if (sending_header) {
+    if(sending_device){
+        memcpy(line,"P1K1,",5u);word(BOARD_DQ_PROFILE_ID);word(device_failure.reason);
+        word(device_failure.sequence);word(device_failure.t);word(device_failure.detail);
+    } else if (sending_header) {
         memcpy(line,"P1D0,",5u);word(BOARD_DQ_VECTOR_DIAGNOSTIC && diag_trace_adc_phase()==250u ? 0x00040006u : BOARD_DQ_PROFILE_ID);word((uint32_t)BOARD_DQ_REFERENCE_MA);word(used);
         word(maximum_compute);word(maximum_latency);word(benchmark_step);word(benchmark_failed);word(action_start);
         word(offset.sum_u_count);word(offset.sum_v_count);word(calibration.zero_count);word(calibration.pole_pairs);
@@ -396,7 +410,7 @@ bool current_loop_report_poll(void)
     static const char hex[]="0123456789ABCDEF";
     for (unsigned j=0u;j<4u;++j) { line[line_length++]=hex[(crc>>(12u-4u*j))&15u]; }
     line[line_length++]='\r';line[line_length++]='\n';
-    if (board_start_serial_write(line,line_length)) { if (sending_header) { header_pending=false; } else if (sending_trip) { trip_pending=false; } else { ++exported; }return true; }
+    if (board_start_serial_write(line,line_length)) { if(sending_device){device_pending=false;} else if (sending_header) { header_pending=false; } else if (sending_trip) { trip_pending=false; } else { ++exported; }return true; }
     return false;
 }
 #endif

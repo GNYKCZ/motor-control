@@ -9,6 +9,9 @@
 extern "C" {
 #endif
 void current_loop_init(void);
+/** 首次DEVICE出口：调用者先撤MOE，临界区内只保存整数；Reset清，abort保留。
+ * reason命名和detail单位见docs；seq/time未知时为0。 */
+void current_loop_device_failure(unsigned reason,uint32_t sequence,uint32_t device_us,uint32_t detail);
 /** 启动前无输出的真实数学路径计时通过；不是硬件峰值或WCET认证。 */
 bool current_loop_is_ready(void);
 /** 只读准备计时失败，用于提示准确原因，不解除任何输出资格。 */

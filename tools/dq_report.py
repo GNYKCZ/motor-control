@@ -21,6 +21,15 @@ CAL_SETTLE_US=10000  # 每点前10ms丢弃，只平均后10ms
 NOMINAL_A_PER_COUNT=3.3/(4096*0.02*50) # 名义增益，不是绝对电流校准
 def signed(x):return x-0x100000000 if x&0x80000000 else x
 
+DEVICE_REASONS={1:'submit_pending',2:'submit_generation',3:'submit_output_config',4:'submit_moe',5:'submit_sample',6:'submit_update_snapshot',7:'submit_before225',8:'submit_after500',9:'submit_sample_age450',10:'submit_ccr',11:'write_cross_uev',12:'write_over20',13:'write_output_config',14:'write_moe',21:'apply_update_snapshot',22:'apply_output_config',23:'apply_moe',24:'apply_generation',25:'apply_before740',26:'apply_after810',27:'apply_control_state',31:'bkin',32:'ssi_busy',33:'dma_frame',34:'adc_dual_jeoc',35:'nfault',36:'adc_phase',40:'diagnostic_switch',41:'start_uev_qualification',42:'start_moe_recheck',43:'start_preload_recheck',44:'start_commit',45:'stale_cc4',46:'cc4_driver_window',63:'runtime_device_fallback'}
+def parse_device(raw):
+    if not re.fullmatch(rb'P1K1,(?:[0-9A-F]{8},){5}[0-9A-F]{4}\r\n',raw):raise ValueError('device frame format')
+    parts=raw[:-2].split(b',')
+    if binascii.crc_hqx(raw[:-6],0xffff)!=int(parts[-1],16):raise ValueError('device frame CRC')
+    r=dict(zip(('cfg','reason','sequence','device_us','detail'),(int(p,16) for p in parts[1:-1])))
+    r.update(format='P1K1',reason_name=DEVICE_REASONS.get(r['reason'],'startup_gate_'+str(r['reason'])),accepted=False)
+    return r
+
 def parse(raw):
     if not raw.endswith(b'\r\n') or not re.fullmatch(rb'P1(?:D[01]|E1),(?:[0-9A-F]{8},)+[0-9A-F]{4}\r\n',raw):
         raise ValueError('DQ frame format')
@@ -269,12 +278,19 @@ def trace_reports(raw):
     return blocks
 
 def reports(raw):
-    groups=[];header=None;points=[];trip=None
-    for frame in re.findall(rb'P1(?:D[01]|E1),[0-9A-F,]+\r?\n',raw):
+    groups=[];header=None;points=[];trip=None;device=None;pending_device=None
+    def finished():
+        result=finish_block(header,points,trip)
+        if device is not None:result['device_failure']=device
+        return result
+    for frame in re.findall(rb'P1(?:D[01]|E1|K1),[0-9A-F,]+\r?\n',raw):
         if not frame.endswith(b'\r\n'):frame=frame[:-1]+b'\r\n'
+        if frame.startswith(b'P1K1,'):
+            pending_device=parse_device(frame);continue
         record=parse(frame)
         if record['format']=='P1D0':
-            if header is not None:groups.append(finish_block(header,points,trip))
+            if header is not None:groups.append(finished())
+            device=pending_device;pending_device=None
             header=record if record['count'] or record['fault'] or record['reason'] in (5,6) else None
             points=[];trip=None
         elif header is not None:
@@ -282,7 +298,7 @@ def reports(raw):
                 if trip is not None:raise ValueError('DQ duplicate first-trip record')
                 trip=record
             else:points.append(record)
-    if header is not None:groups.append(finish_block(header,points,trip))
+    if header is not None:groups.append(finished())
     if not groups:raise ValueError('DQ no action block')
     return groups
 if __name__=='__main__':print(json.dumps(reports(Path(sys.argv[1]).read_bytes()),ensure_ascii=False,indent=2))

@@ -6,6 +6,7 @@
 #include "sample_frame.h"
 #include "motor_runtime.h"
 #include "diag_trace.h"
+#include "current_loop.h"
 #include "main.h"
 #include "adc.h"
 #include <stddef.h>
@@ -138,6 +139,8 @@ bool board_start_sampling(void)
     return true;
 }
 
+static uint32_t update_reject_detail;
+uint32_t board_update_reject_detail(void){return update_reject_detail;}
 bool board_get_update_time_us(uint32_t *event_us)
 {
     if (event_us==NULL) { return false; }
@@ -145,7 +148,10 @@ bool board_get_update_time_us(uint32_t *event_us)
     uint32_t elapsed=TIM2->CNT;
     uint32_t elapsed_after=TIM2->CNT;
     uint32_t after=board_get_time_us_locked();
-    if (after-now>2u || elapsed_after<elapsed || elapsed_after>500u) { return false; }
+    if (after-now>2u || elapsed_after<elapsed || elapsed_after>500u) {
+        update_reject_detail=((after-now>2u ? 1u : (elapsed_after<elapsed ? 2u : 3u))<<24)|(elapsed_after&0xffffffu);
+        return false;
+    }
     *event_us=now-elapsed;
     return true;
 }
@@ -156,6 +162,9 @@ static void board_start_encoder_read(void)
 {
     uint32_t previous_mask = board_enter_critical();
     if (encoder_is_busy) {
+#if BOARD_DQ_CURRENT_LOOP
+        board_disable_output();current_loop_device_failure(32u,0u,0u,0u);
+#endif
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
         board_leave_critical(previous_mask);
         return;
@@ -207,6 +216,9 @@ void DMA1_Channel2_IRQHandler(void)
         is_complete ? 3u : 0u, encoder_sequence, encoder_started_us, board_get_time_us());
     encoder_is_busy = false;
     if (!is_complete) {
+#if BOARD_DQ_CURRENT_LOOP
+        board_disable_output();current_loop_device_failure(33u,0u,0u,0u);
+#endif
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
     }
     board_leave_critical(previous_mask);
@@ -241,6 +253,9 @@ void ADC1_2_IRQHandler(void)
     ADC1->SR = ~(ADC_SR_JEOC | ADC_SR_JSTRT);
     ADC2->SR = ~(ADC_SR_JEOC | ADC_SR_JSTRT);
     if (!both_are_complete) {
+#if BOARD_DQ_CURRENT_LOOP
+        board_disable_output();current_loop_device_failure(34u,0u,0u,0u);
+#endif
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
         return;
     }
@@ -250,6 +265,9 @@ void ADC1_2_IRQHandler(void)
 #endif
     GPIOA->BSRR = GPIO_PIN_4;
     if ((GPIOB->IDR & GPIO_PIN_12) == 0u) {
+#if BOARD_DQ_CURRENT_LOOP
+        board_disable_output();current_loop_device_failure(35u,0u,0u,0u);
+#endif
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
     }
     /* DMA 发布也持同一临界区；复制完成对象，不接触正由 DMA 改写的三字节缓冲。 */
@@ -258,7 +276,11 @@ void ADC1_2_IRQHandler(void)
     board_leave_critical(previous_mask);
 #if BOARD_SINGLE_U
     if (!sampling_phase_is_valid()) {
-        sampling_phase_failed=true; motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
+        sampling_phase_failed=true;
+#if BOARD_DQ_CURRENT_LOOP
+        board_disable_output();current_loop_device_failure(36u,0u,completed_us,0u);
+#endif
+        motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
     } else if (sampling_phase_frames<16u) { ++sampling_phase_frames; }
 #endif
     sample_sequence++;

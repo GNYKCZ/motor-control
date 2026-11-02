@@ -46,6 +46,9 @@ def parse_line(raw):
     """严格解析有版本的ASCII行；异常交给保存层，原字节仍保留。设备时间保持原32位值。"""
     if not raw.endswith(b"\n"):
         raise ValueError("unterminated line")
+    if raw.startswith(b"P1K1,"):
+        from dq_report import parse_device
+        return parse_device(raw)
     if raw.startswith(b"FW1,"):
         match=re.fullmatch(rb"FW1,([0-9]{2}-[0-9]{2}-[0-9]{2}),(SELECT_PA12_SHORT_LOW225_LONG800MS_HIGH250_RELEASE|ALIGN_POS|ALIGN_NEG|SCAN_POS|SCAN_NEG|GATE_TEST|PULSE_V_TEST|SINGLE_U|DQ_VEC0|DQ_VEC0_CAL4|DQ_VEC0_CAL4_REF_SHADOW_1NF|DQ_VEC0_CAL4_REF_SHADOW_10NF_INVALID|DQ_VEC0_CAL4_REF_SHADOW_10NF_LOW225|DQ_VEC0_CAL4_REF_SHADOW_10NF_HIGH250|DQ_VEC0_CAL4_REF_SHADOW_10NF|DQ_VEC0_LOW225|DQ_VEC0_HIGH250|DQ_VEC0_INVALID|DQ_REF_ZERO_10NF_HIGH250|DQ_REF_ZERO_10NF_ADC250|DQ_ZERO)\r\n",raw)
         if not match:

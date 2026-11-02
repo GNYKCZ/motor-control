@@ -1,6 +1,6 @@
 """真实前台电流环/寄存器/生命周期集成；只运行主机，不访问串口或硬件。"""
 from pathlib import Path
-from dq_report import reports,parse,parse_trace,trace_reports
+from dq_report import reports,parse,parse_trace,trace_reports,parse_device
 from sensor_capture import parse_line
 import subprocess,os,json,hashlib,re,sys,binascii
 r=Path(__file__).resolve().parents[1];fw=r/'firmware/stm32f103';out=r/'build/ref_current_host';out.mkdir(parents=True,exist_ok=True)
@@ -25,6 +25,7 @@ steps=[]
 inputs=[r/'tests/m1/test_ref_current.cpp',*sources,fw/'board/board_pwm.c',fw/'Core/Src/main.c',fw/'Core/Src/tim.c',fw/'m1_sampling.ioc',fw/'project_sources.json',r/'docs/dq_current_loop.md',r/'tests/m1/test_pwm_gate.cpp',r/'tests/m1/test_dq_current.cpp',r/'tests/control_core/test_current_control_bounded.c',Path(__file__),r/'tools/dq_report.py',r/'tools/sensor_capture.py']
 inputs+=list((fw/'app').glob('*.h'))+list((fw/'board').glob('*.h'))+list((r/'control_core').glob('*.h'))+list(model.glob('*.h'))
 inputs.append(r/"tests/control_core/test_ref_shadow.c")
+inputs.append(fw/'board/board_io.c')
 hashes={p.relative_to(r).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip()
 evidence=dict(scope='REF compensated zero-reference loop host only',head=head,input_sha256=hashes,result='IN PROGRESS',hardware='NOT RUN',steps=steps)
@@ -38,7 +39,51 @@ if previous.exists():
 def run(cmd):
  p=subprocess.run(list(map(str,cmd)),cwd=r,env=env,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=90);steps.append(dict(command=list(map(str,cmd)),returncode=p.returncode,output=p.stdout+p.stderr));evidence['result']='FAIL' if p.returncode else 'IN PROGRESS';previous.write_text(json.dumps(evidence,indent=2)+'\n')
  if p.returncode:print((p.stdout+p.stderr)[-2000:]);raise RuntimeError('DQ integration failed')
- return p.stdout
+ return p.stdout+p.stderr
+# 直接编译生产ADC双JEOC拒绝前缀；不复制其判定，不模拟完整ADC/DMA时序。
+adc_source=(fw/'board/board_io.c').read_text(encoding='utf8')
+a=adc_source.index('void ADC1_2_IRQHandler(void)');b=adc_source.index('#if BOARD_DQ_VECTOR_DIAGNOSTIC',a)
+adc_prefix=adc_source[a:b]+'(void)completed_us;}\n'
+adc_test=out/'adc_device.c'
+adc_test.write_text("""#include <stdint.h>
+#include <stdbool.h>
+#include <assert.h>
+#define BOARD_DQ_CURRENT_LOOP 1
+#define ADC_SR_JEOC 4u
+#define ADC_SR_JSTRT 8u
+#define MOTOR_FAULT_DEVICE 4u
+struct A {uint32_t SR;};static struct A a,b;
+#define ADC1 (&a)
+#define ADC2 (&b)
+static unsigned disabled,reason,fault;
+static uint32_t board_get_time_us(void){return 55u;}
+static void board_disable_output(void){disabled=1;}
+static void current_loop_device_failure(unsigned r,uint32_t s,uint32_t t,uint32_t d){assert(disabled);reason=r;(void)s;(void)t;(void)d;}
+static void motor_runtime_latch_fault(unsigned f){fault=f;}
+"""+adc_prefix+"""int main(void){a.SR=4;b.SR=0;ADC1_2_IRQHandler();assert(disabled && reason==34 && fault==4);}
+""",encoding='utf8')
+adc_exe=out/'adc_device.exe';run([gcc,'-std=c11','-Wall','-Wextra','-Werror',adc_test,'-o',adc_exe]);run([adc_exe])
+# 原UEV快照helper失败子因：真实代码，独立模拟前后读数，不扩大helper有效域。
+a=adc_source.index('static uint32_t update_reject_detail;');b=adc_source.index('/** TIM2 比较事件',a)
+update_func=adc_source[a:b]
+update_test=out/'update_device.cpp'
+update_test.write_text("""#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <assert.h>
+static unsigned ri,ti;static uint32_t times[2],counts[2];
+struct C {operator uint32_t(){return counts[ri++];}};
+struct T {C CNT;}timer;
+#define TIM2 (&timer)
+static uint32_t board_get_time_us_locked(){return times[ti++];}
+"""+update_func+"""int main(){uint32_t event;
+ for(unsigned mode=0;mode<4;mode++){
+ ri=ti=0;times[0]=1000;times[1]=mode==1?1003:1001;counts[0]=250;counts[1]=mode==2?249:(mode==3?501:250);
+ assert(board_get_update_time_us(&event)==(mode==0));
+ if(mode)assert(board_update_reject_detail()==(mode<<24|counts[1]));else assert(event==750);
+ }}
+""",encoding='utf8')
+update_exe=out/'update_device.exe';run([gcc.parent/'g++.exe','-std=c++11','-Wall','-Wextra','-Werror',update_test,'-o',update_exe]);run([update_exe])
 oracle=out/'bounded_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic','-I',r/'control_core',r/'control_core/current_control.c',r/'control_core/foc_math.c',r/'tests/control_core/test_current_control_bounded.c','-lm','-o',oracle])
 print(run([oracle]).strip())
@@ -57,6 +102,15 @@ for reference,vector in ((0,0),):
  run([*cpp,'-include',model/'linkage.h','-x','c++','-c',fw/'board/board_pwm.c','-o',board])
  exe=out/(tag+'.exe');run([*cpp,r/'tests/m1/test_ref_current.cpp',board,*objects,'-Wl,--wrap=motor_runtime_poll_feedback','-Wl,--wrap=current_control_step_phase14','-lm','-o',exe])
  text=run([exe]);print(text)
+ device_frames=[f.rstrip(b'\r\n')+b'\r\n' for f in re.findall(rb'P1K1,[0-9A-F,]+\r?\n',text.encode())]
+ assert [parse_device(f)['reason'] for f in device_frames]==[6,12]
+ assert parse_device(device_frames[0])['detail']>>24==3
+ # 首失败帧先于对应动作头；两个Reset串联不能把旧原因带入成功动作。
+ nominal=text.encode().split(b'P1K1,',1)[0]
+ assert reports(device_frames[0]+nominal)[0]['device_failure']['reason']==6
+ joined=reports(device_frames[0]+nominal+nominal)
+ assert 'device_failure' in joined[0] and 'device_failure' not in joined[1]
+ for f in device_frames:assert parse_line(f)['format']=='P1K1'
  parsed=reports(text.encode());assert len(parsed)==1 and parsed[0]['configuration']['cfg']==0x40007
  # 新cfg捕获201us仅报告；旧normal/diag预算不得跟着改。
  changed=[]

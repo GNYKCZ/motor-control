@@ -262,10 +262,13 @@ void TIM1_UP_IRQHandler(void)
             ref_loaded=ref_pending;ref_loaded_valid=true;
 #endif
             uint32_t event=0u;
-            if (!board_get_update_time_us(&event) || !board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)
-                || !motor_runtime_current_is_active(pending_generation) || event-pending_sample_us<740u
-                || event-pending_sample_us>810u
-                || !current_loop_applied(pending_generation,pending_current_sequence,event)) {
+            unsigned why=21u;
+            if (!board_get_update_time_us(&event) || (why=22u,!board_output_is_ready()) || (why=23u,!(TIM1->BDTR & TIM_BDTR_MOE))
+                || (why=24u,!motor_runtime_current_is_active(pending_generation)) || (why=25u,event-pending_sample_us<740u)
+                || (why=26u,event-pending_sample_us>810u)
+                || (why=27u,!current_loop_applied(pending_generation,pending_current_sequence,event))) {
+                uint32_t seq=pending_current_sequence,age=why==21u ? board_update_reject_detail() : event-pending_sample_us;
+                board_disable_output();current_loop_device_failure(why,seq,event,age);
                 motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
             } else { pending_phase=0u; }
         } else
@@ -282,6 +285,9 @@ void TIM1_UP_IRQHandler(void)
                 TIM1->CCR1=pending_cal_duty;TIM1->CCR2=pending_cal_duty;TIM1->CCR3=pending_cal_duty;
             }
             if (!window_ok || (TIM1->SR & TIM_SR_UIF)!=0u) {
+#if BOARD_DQ_CURRENT_LOOP
+                board_disable_output();current_loop_device_failure(40u,0u,0u,0u);
+#endif
                 motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
             } else {
                 pending_phase=0u;shadow_preloaded=pending_cal_duty;shadow_waiting=true;
@@ -293,12 +299,18 @@ void TIM1_UP_IRQHandler(void)
             uint32_t event_us=0u;
             if (!board_get_update_time_us(&event_us) || !board_output_is_ready()
                 || !motor_runtime_start_is_valid_at(pending_generation,board_get_time_us_locked())) {
+#if BOARD_DQ_CURRENT_LOOP
+                board_disable_output();current_loop_device_failure(41u,0u,0u,0u);
+#endif
                 motor_runtime_latch_fault((motor_fault_t)(MOTOR_FAULT_DEVICE|MOTOR_FAULT_START_TIME));
             } else if (pending_phase==1u) {
                 /* 三路有效CCR已由本次UEV统一装入0。此时使能无励磁，再排下次硬件提交。 */
                 TIM1->BDTR |= TIM_BDTR_MOE;
                 output_was_enabled=true;
                 if (!board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)) {
+#if BOARD_DQ_CURRENT_LOOP
+                    board_disable_output();current_loop_device_failure(42u,0u,0u,0u);
+#endif
                     motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
                 } else {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
@@ -313,6 +325,9 @@ void TIM1_UP_IRQHandler(void)
                     uint32_t checked_event=0u;
                     if (!board_get_update_time_us(&checked_event) || (TIM1->SR & TIM_SR_UIF)!=0u
                         || (int32_t)(checked_event-event_us)>4 || (int32_t)(checked_event-event_us)<-4) {
+#if BOARD_DQ_CURRENT_LOOP
+                        board_disable_output();current_loop_device_failure(43u,0u,0u,0u);
+#endif
                         motor_runtime_latch_fault((motor_fault_t)(MOTOR_FAULT_DEVICE|MOTOR_FAULT_START_TIME));
                     } else { pending_phase=4u; TIM1->DIER |= TIM_DIER_UIE;
                         record_config(DIAG_STAGE_ZERO,pending_generation,1u); }
@@ -320,6 +335,9 @@ void TIM1_UP_IRQHandler(void)
             } else {
                 uint32_t now=board_get_time_us_locked();
                 if (!(TIM1->BDTR & TIM_BDTR_MOE) || !motor_runtime_commit_output_at(pending_generation,now)) {
+#if BOARD_DQ_CURRENT_LOOP
+                    board_disable_output();current_loop_device_failure(44u,0u,0u,0u);
+#endif
                     motor_runtime_latch_fault((motor_fault_t)(MOTOR_FAULT_DEVICE|MOTOR_FAULT_START_INPUT));
                 } else {
                     pending_phase=0u;
@@ -369,6 +387,9 @@ void TIM1_CC_IRQHandler(void)
             pending_phase=0u;
 #if BOARD_SINGLE_U
             /* 单U不使用CC4软件开门；仅由自然UEV提交，陈旧CC4不能启动。 */
+#if BOARD_DQ_CURRENT_LOOP
+            board_disable_output();current_loop_device_failure(45u,0u,0u,0u);
+#endif
             motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
 #else
             uint32_t transaction_started=board_get_time_us();
@@ -397,6 +418,9 @@ void TIM1_CC_IRQHandler(void)
                 if (expired) {
                     motor_runtime_check_deadline(checked_us);
                 } else if (invalid_window) {
+#if BOARD_DQ_CURRENT_LOOP
+                    board_disable_output();current_loop_device_failure(46u,0u,0u,0u);
+#endif
                     motor_runtime_latch_fault(invalid_driver ? MOTOR_FAULT_DEVICE
                         : (motor_fault_t)(MOTOR_FAULT_DEVICE|MOTOR_FAULT_START_WINDOW));
                 }
@@ -410,6 +434,9 @@ void TIM1_CC_IRQHandler(void)
 void TIM1_BRK_IRQHandler(void)
 {
     if ((TIM1->SR & TIM_SR_BIF)!=0u) {
+#if BOARD_DQ_CURRENT_LOOP
+        board_disable_output();current_loop_device_failure(31u,0u,0u,0u);
+#endif
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE); /* 先停再清已处理的BIF，不恢复MOE。 */
         TIM1->DIER &= ~TIM_DIER_BIE; /* 故障锁存，无需反复服务持续低电平；BKE仍有效。 */
         TIM1->SR=~TIM_SR_BIF;
@@ -461,15 +488,23 @@ bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t s
     uint32_t event=0u;uint32_t began=board_get_time_us_locked();
     /* ADC在225us附近完成。只在本UEV后至500us前写入；距离下一UEV至少500us。
      * 三个APB写无等待/调用；20us复核是故障检测，不能靠放宽它支持迟到提交。 */
-    if (pending_phase || generation!=pending_generation || !board_output_is_ready()
-        || !(TIM1->BDTR & TIM_BDTR_MOE) || !motor_runtime_current_sample_matches(generation,sequence,sample_us)
-        || !board_get_update_time_us(&event) || began-event<225u || began-event>500u
-        || began-sample_us>450u || ticks.u<848u || ticks.u>952u || ticks.v<848u || ticks.v>952u
-        || ticks.w<848u || ticks.w>952u) { return false; }
+    /* 逗号赋值只记录首个失败条件；检查顺序和读取次数与原路径一致。 */
+    unsigned why=1u;
+    if (pending_phase || (why=2u,generation!=pending_generation) || (why=3u,!board_output_is_ready())
+        || (why=4u,!(TIM1->BDTR & TIM_BDTR_MOE)) || (why=5u,!motor_runtime_current_sample_matches(generation,sequence,sample_us))
+        || (why=6u,!board_get_update_time_us(&event)) || (why=7u,began-event<225u) || (why=8u,began-event>500u)
+        || (why=9u,began-sample_us>450u) || (why=10u,ticks.u<848u || ticks.u>952u || ticks.v<848u || ticks.v>952u
+        || ticks.w<848u || ticks.w>952u)) {
+        uint32_t detail=why==6u ? board_update_reject_detail() : (why==1u ? pending_phase : (why==10u ? ((uint32_t)ticks.u<<16)|ticks.v : began-event));
+        board_disable_output();current_loop_device_failure(why,sequence,began,detail);return false;
+    }
     TIM1->SR=~TIM_SR_UIF;
     TIM1->CCR1=ticks.u;TIM1->CCR2=ticks.v;TIM1->CCR3=ticks.w;
-    if ((TIM1->SR & TIM_SR_UIF) || board_get_time_us_locked()-began>20u
-        || !board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)) { board_disable_output();return false; }
+    uint32_t write_us=0u;why=11u;
+    if ((TIM1->SR & TIM_SR_UIF) || (why=12u,(write_us=board_get_time_us_locked()-began)>20u)
+        || (why=13u,!board_output_is_ready()) || (why=14u,!(TIM1->BDTR & TIM_BDTR_MOE))) {
+        board_disable_output();current_loop_device_failure(why,sequence,began,write_us);return false;
+    }
 #if BOARD_REF_CURRENT_LOOP
     ref_pending=ticks;
 #endif

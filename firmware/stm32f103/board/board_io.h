@@ -55,6 +55,8 @@ uint32_t board_get_time_us(void);
 uint32_t board_get_time_us_locked(void);
 /** 已持锁：重建最近自然UEV时间；只能在其后500us内提交启动事务。 */
 bool board_get_update_time_us(uint32_t *event_us);
+/** 最近失败快照：高8位1耗时/2回绕/3超过500us，低24位TIM2 CNT。持锁读取。 */
+uint32_t board_update_reject_detail(void);
 /** 初始化后启用USART2接收/错误IRQ；不发送命令、不使能输出。 */
 void board_start_serial_receive(void);
 /** 前台查询串口是否仍持有上次缓冲，true 时调用者不能修改该缓冲。 */

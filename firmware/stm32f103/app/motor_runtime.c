@@ -285,6 +285,10 @@ void motor_runtime_latch_fault(motor_fault_t fault)
     bool repeated=fault_seen; fault_seen=true;
     unsigned old_button_phase=button_phase; bool old_button_seen=button_seen;
     motor_runtime_stop(); /* 每条故障都撤销输出代次/期限；重复已锁存故障不阻止只读拒绝试验手势。 */
+#if BOARD_DQ_CURRENT_LOOP
+    if(fault & MOTOR_FAULT_DEVICE){current_loop_device_failure(63u,runtime_status.sample.sequence,
+        runtime_status.sample.current_completed_us,(uint32_t)fault);}
+#endif
     if (repeated) { button_phase=old_button_phase; button_seen=old_button_seen; }
     runtime_status.fault_flags |= (uint32_t)fault;
     runtime_status.state=MOTOR_RUNTIME_FAULT;
