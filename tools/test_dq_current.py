@@ -55,6 +55,7 @@ for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0
   assert len(high_reports)==4
   for hr in high_reports:
    assert hr['configuration']['cfg']==0x40006 and hr['adc_phase_us']==250
+   assert hr['configuration']['bench']==0 and hr['startup_benchmark']=='not_run_by_design'
    assert abs(hr['windows'][2]['ref_u_mA']-60.5)<0.2,hr['windows'][2]
   (out/'high250_trace.txt').write_text(high_output,encoding='utf8')
  text=run([exe]);full_output=steps[-1]['output'];failure=full_output.split('DQ_FAILURE_CAPTURE_BEGIN\n',1)[1].split('DQ_FAILURE_CAPTURE_END',1)[0]
@@ -87,6 +88,7 @@ for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0
    # 10nF名义对称载波下50%/225us孔径平均约56.1mA；识别只改横幅而实际沿用1nF的回归。
    assert all(abs(report['windows'][2][key]-56.1)<=0.1 for key in ('ref_u_mA','ref_v_mA'))
    assert report['configuration']['cfg']==0x40005 and report['refmode']=='shadow_assumed_10nF'
+   assert report['configuration']['bench']==0 and report['startup_benchmark']=='not_run_by_design'
    assert all(w['shadow_observations']==w['samples'] for w in report['windows'])
    assert all(abs(w['offset_u_mA']-w['ref_u_mA']-w['candidate_u_mA'])<=0.11 for w in report['windows'])
    assert all(w['samples']>=8 for w in report['windows']),report['windows']
@@ -100,7 +102,8 @@ for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0
   legacy=[]
   for line in text.splitlines():
    if line.startswith('P1D0,00040005,'):
-    body=line.rsplit(',',1)[0].replace('P1D0,00040005,','P1D0,00040004,')+','
+    fields=line.rsplit(',',1)[0].split(',');fields[1]='00040004';fields[6]='00000020'
+    body=','.join(fields)+','
     line=body+'%04X'%binascii.crc_hqx(body.encode(),0xffff)
    legacy.append(line)
   assert all(w['refmode']=='shadow_assumed_1nF' for old in reports(('\r\n'.join(legacy)+'\r\n').encode()) for w in old['windows'])

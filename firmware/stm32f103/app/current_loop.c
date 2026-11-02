@@ -41,7 +41,6 @@ static const uint16_t shadow_duties[4]={0,540,900,1260};
 static uint16_t source_duty;
 static bool shadow_ready,history_ok;
 static float ref_state;
-static volatile int16_t shadow_bench_sink;
 
 static shadow_point_t make_shadow(unsigned j,float *history,float u,float v)
 {
@@ -76,9 +75,16 @@ void current_loop_init(void)
     diag_trace_init(); /* 诊断记录与闭环状态同源复位，不跨启动沿用旧证据。 */
 }
 bool current_loop_timing_failed(void) { return benchmark_failed; }
-bool current_loop_is_ready(void) { return benchmark_step==32u && !benchmark_failed
-    && calibration.source_sampling_profile==BOARD_SAMPLING_PROFILE_ID && calibration.pole_pairs==7u
-    && calibration.direction==1 && calibration.zero_count==7453u; }
+bool current_loop_is_ready(void) {
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    /* 固定PWM诊断不执行启动合成计时；bench保持0，真实动作的200us检查仍执行。 */
+    bool prepared=shadow_ready && (diag_trace_adc_phase()==225u || diag_trace_adc_phase()==250u);
+#else
+    bool prepared=benchmark_step==32u && !benchmark_failed;
+#endif
+    return prepared && calibration.source_sampling_profile==BOARD_SAMPLING_PROFILE_ID && calibration.pole_pairs==7u
+        && calibration.direction==1 && calibration.zero_count==7453u;
+}
 void current_loop_begin(uint32_t next_generation,sensor_offset_t next_offset)
 {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
@@ -123,30 +129,19 @@ void current_loop_queue(const motor_sample_t *sample)
 
 void current_loop_poll(void)
 {
+#if !BOARD_DQ_VECTOR_DIAGNOSTIC
     if (!generation && benchmark_step<32u && !benchmark_failed) {
-        /* 前台单片计时，IRQ保持开放；包含共享单精度sin/cos/限幅的真实生产核心。 */
-        current_control_state_t trial={(benchmark_step & 1u) ? 1.0f : 0.0f,(benchmark_step & 2u) ? -1.0f : 0.0f};current_control_output_t result;
+        current_control_state_t trial={(benchmark_step & 1u) ? 1.0f : 0.0f,(benchmark_step & 2u) ? -1.0f : 0.0f};
+        current_control_output_t result;
         current_control_input_t input={0.01f,-0.02f,(float)benchmark_step*0.2f,0.0f,0.04f,12.0f,0.001f};
         uint32_t began=board_get_time_us();
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-        float trial_ref=0.01f;
-        shadow_point_t shadow=make_shadow(benchmark_step%4u,&trial_ref,input.current_u_A,input.current_v_A);
-        shadow_bench_sink=shadow.ref_u;shadow_bench_sink=shadow.ref_v;
-        shadow_bench_sink=shadow.candidate_u;shadow_bench_sink=shadow.candidate_v;
-#endif
-        #if BOARD_DQ_VECTOR_DIAGNOSTIC
-        bool ok=ref_shadow_observe(input.current_u_A,input.current_v_A,(benchmark_step*529u)%16384u,7453u,7u,
-            &result.measured.current_d_A,&result.measured.current_q_A);
-        shadow_bench_sink=milli(result.measured.current_d_A);shadow_bench_sink=milli(result.measured.current_q_A);
-        (void)trial;
-#else
         bool ok=current_control_step_bounded(&trial,config,input,&result);
-#endif
         uint32_t elapsed=board_get_time_us()-began;
         if (elapsed>maximum_compute) { maximum_compute=elapsed; }
         if (!ok || elapsed>200u) { benchmark_failed=true;header_pending=true;return; }
         ++benchmark_step;if (benchmark_step==32u) { header_pending=true; }return;
     }
+#endif
     uint32_t mask=board_enter_critical();
     if (!generation || !queued || inflight) { board_leave_critical(mask);return; }
     motor_sample_t sample=mailbox;uint32_t mine=generation;queued=false;
