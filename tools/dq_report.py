@@ -27,7 +27,10 @@ def parse_device(raw):
     parts=raw[:-2].split(b',')
     if binascii.crc_hqx(raw[:-6],0xffff)!=int(parts[-1],16):raise ValueError('device frame CRC')
     r=dict(zip(('cfg','reason','sequence','device_us','detail'),(int(p,16) for p in parts[1:-1])))
-    r.update(format='P1K1',reason_name=DEVICE_REASONS.get(r['reason'],'startup_gate_'+str(r['reason'])),accepted=False)
+    name=DEVICE_REASONS.get(r['reason'],'startup_gate_'+str(r['reason']))
+    # 40007旧版本也用8/26表示固定时间窗；CRC本身不含FW1，不能臆猜历史版本。
+    if r['cfg']==0x40007:name={8:'submit_cycle_or_legacy_window',26:'apply_cycle_or_legacy_window'}.get(r['reason'],name)
+    r.update(format='P1K1',reason_name=name,accepted=False)
     return r
 
 def parse(raw):
