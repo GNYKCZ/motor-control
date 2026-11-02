@@ -30,6 +30,7 @@ def parse_device(raw):
     name=DEVICE_REASONS.get(r['reason'],'startup_gate_'+str(r['reason']))
     # 40007旧版本也用8/26表示固定时间窗；CRC本身不含FW1，不能臆猜历史版本。
     if r['cfg']==0x40007:name={8:'submit_cycle_or_legacy_window',26:'apply_cycle_or_legacy_window'}.get(r['reason'],name)
+    if r['cfg']==0x40008:name={8:'submit_sample_cycle',26:'apply_wrong_uev'}.get(r['reason'],name)
     r.update(format='P1K1',reason_name=name,accepted=False)
     return r
 
