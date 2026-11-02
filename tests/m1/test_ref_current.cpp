@@ -77,26 +77,40 @@ extern "C" bool __real_current_control_step_phase14(current_control_state_t*,cur
 static uint32_t injected_core_us;static bool stop_during_core;
 extern "C" bool __wrap_current_control_step_phase14(current_control_state_t *st,current_control_config_t c,current_control_input_t x,unsigned phase,current_control_output_t *y){
  bool ok=__real_current_control_step_phase14(st,c,x,phase,y);now_us+=injected_core_us;
+ CHECK(!ok || (std::isfinite(st->integral_d_V) && std::isfinite(st->integral_q_V) && fabs(st->integral_d_V)<=2 && fabs(st->integral_q_V)<=2));
  if(stop_during_core){stop_during_core=false;motor_runtime_stop();}return ok;
 }
 int main(){ (void)&dq_frame;
  dq_prepare();motor_log_snapshot_t log;motor_action_t action;
  CHECK(motor_runtime_read_reply(&log,&action));
+ double plant_d=0,plant_q=0;
  double ref=0;double g=2.0/10000.0+2.0/1020000.0,tau=1e-8/g*1e6;
  uint32_t start=action.started_us;bool different=false;
  for(unsigned frame=0;frame<250;frame++){
   uint32_t event=start+frame*1000u;
   if(frame){timer_tick(event-now_us);natural_update();TIM1_UP_IRQHandler();}
   unsigned u=active_ticks[0],v=active_ticks[1];different|=u!=v || u!=active_ticks[2];
-  double measured=0;
+  double measured=0,measured_u=0,measured_v=0;
+  /* 独立锁转RL对象：实际生效CCR平均线电压；固定机械7453对应独立电角0。
+   * 商家名义Rs5.5Ohm/Ld0.72mH/Lq0.9mH，不模拟负载或反电势。 */
+  double vd=12.0*(2.0*u-v-active_ticks[2])/5400.0;
+  double vq=12.0*((double)v-active_ticks[2])/(1800.0*sqrt(3.0));
+  (void)vd;(void)vq;(void)plant_d;(void)plant_q;
   for(unsigned j=0;j<40000;j++){
    double pos=fmod((j+.5)*.025,50.0),cnt=std::fmin(pos,50-pos)*72;
    double drive=12.0*((cnt<u)/1020000.0+(cnt<v)/1020000.0)/g;
    double mid=ref+(drive-ref)*.0125/tau;
    if(j>=10000 && j<10025)measured+=mid/25;
    ref+=(drive-mid)*.025/tau;
+#if BOARD_DQ_REFERENCE_MA==20
+   const double step=2.5e-8;
+   double md=plant_d+.5*step*(vd-5.5*plant_d)/.00072;
+   double mq=plant_q+.5*step*(vq-5.5*plant_q)/.0009;
+   if(j>=10000 && j<10025){measured_u+=md/25;measured_v+=(-.5*md+sqrt(3.0)*.5*mq)/25;}
+   plant_d+=step*(vd-5.5*md)/.00072;plant_q+=step*(vq-5.5*mq)/.0009;
+#endif
   }
-  timer_tick(252u);adc_sample((uint16_t)std::lround(2027+measured/.0008056640625),(uint16_t)std::lround(2028+measured/.0008056640625));
+  timer_tick(252u);adc_sample((uint16_t)std::lround(2027+(measured+measured_u)/.0008056640625),(uint16_t)std::lround(2028+(measured+measured_v)/.0008056640625));
   run_current_irq();motor_runtime_poll_feedback();
   CHECK(status().state==MOTOR_RUNTIME_ACTIVE);
  }
@@ -105,6 +119,9 @@ int main(){ (void)&dq_frame;
  (void)different;check_closed();
  capture_flow=true;flow_count=0;while(current_loop_report_poll()){}capture_flow=false;
  for(unsigned i=0;i<flow_count;i++)std::fputs(flow_lines[i],stdout);
+#if BOARD_DQ_REFERENCE_MA==20
+ CHECK(different);puts("PASS REF +20mA: independent locked-rotor RL and REF plant, 250ms, unequal actual CCR");return 0;
+#endif
  dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
  uint32_t e=action.started_us;
  for(unsigned j=0;j<30;j++){

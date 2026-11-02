@@ -84,18 +84,27 @@ def analyze(header,points):
 def finish_block(header,points,trip):
     refmode={0x40004:'shadow_assumed_1nF',0x40005:'shadow_assumed_10nF',0x40006:'shadow_assumed_10nF'}.get(header['cfg'])
     if refmode and any(p.get('refmode')!='shadow' for p in points):raise ValueError('missing REF shadow fields')
-    if not refmode and header['cfg']!=0x40007 and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
-    if header['cfg']==0x40007:
+    if not refmode and header['cfg'] not in (0x40007,0x40008) and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
+    if header['cfg'] in (0x40007,0x40008):
         if any(p.get('refmode')!='feedback_assumed_10nF' for p in points):raise ValueError('missing REF feedback fields')
         if len(points)!=header['count']:raise ValueError('REF feedback count')
         for i,p in enumerate(points):
             if p['index']!=i or any(not 848<=p[k]<=952 for k in ('ccr_u','ccr_v','ccr_w')):raise ValueError('REF feedback ordering/CCR')
             if not 0<p['latency']<=1004:raise ValueError('REF feedback next-UEV timing')
             elapsed=(p['t']-header['start'])&0xffffffff
+            requested=20 if header['cfg']==0x40008 else 0
+            ramp=min(elapsed/25000,1,(250000-elapsed)/25000)
+            if not 0<elapsed<250000 or abs(p['reference']-requested*max(0,ramp))>.501:raise ValueError('REF reference ramp')
             target=(elapsed//1000+1)*1000
             if abs(elapsed+p['latency']-target)>4:raise ValueError('REF feedback wrong UEV cycle')
             if i and ((p['sequence']-points[i-1]['sequence'])&0xffffffff!=1 or not 990<=((p['t']-points[i-1]['t'])&0xffffffff)<=1010):raise ValueError('REF feedback sample continuity')
-        return dict(status='FAULT' if header['fault'] else 'REF_FEEDBACK_CAPTURE',accepted=False,
+        expected=20 if header['cfg']==0x40008 else 0
+        if header['ref']!=expected:raise ValueError('REF requested current identity')
+        plateau=[p for p in points if 100000<=((p['t']-header['start'])&0xffffffff)<225000]
+        metrics=dict(platform_samples=len(plateau),platform_mean_iq_mA=sum(p['iq'] for p in plateau)/len(plateau) if plateau else None,
+            platform_mean_reference_mA=sum(p['reference'] for p in plateau)/len(plateau) if plateau else None,
+            platform_mean_abs_q_error_mA=sum(abs(p['iq']-p['reference']) for p in plateau)/len(plateau) if plateau else None)
+        return dict(status='FAULT' if header['fault'] else 'REF_FEEDBACK_CAPTURE',accepted=False,tracking=metrics,
                     configuration=header,points=points,first_trip=trip,refmode='feedback_assumed_10nF',
                     absolute_current_verified=False,startup_benchmark='not_run_by_design')
     if header['fault'] or header['reason'] in (5,6):

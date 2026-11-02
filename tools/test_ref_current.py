@@ -36,7 +36,7 @@ inputs.append(r/"tests/control_core/test_ref_shadow.c")
 inputs.append(fw/'board/board_io.c')
 hashes={p.relative_to(r).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip()
-evidence=dict(scope='REF compensated zero-reference loop host only',head=head,input_sha256=hashes,result='IN PROGRESS',hardware='NOT RUN',steps=steps)
+evidence=dict(scope='REF compensated zero/+20mA q-reference loop host only',head=head,input_sha256=hashes,result='IN PROGRESS',hardware='NOT RUN',steps=steps)
 previous=out/'evidence.json'
 if previous.exists():
  old=json.loads(previous.read_text())
@@ -93,16 +93,31 @@ static uint32_t board_get_time_us_locked(){return times[ti++];}
  }}
 """,encoding='utf8')
 update_exe=out/'update_device.exe';run([gcc.parent/'g++.exe','-std=c++11','-Wall','-Wextra','-Werror',update_test,'-o',update_exe]);run([update_exe])
+# 编译期scope：REF只接受0/+20，legacy仍只0/+/-40；ARM默认Q20但DQ0不得误入REF。
+configuration=out/'ref_config.c';configuration.write_text('#include "board_config.h"\n',encoding='utf8')
+for d in (0,20,40,-20):
+ command=[gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-DBOARD_DQ_CURRENT_LOOP=1','-DBOARD_REF_CURRENT_LOOP=1','-DBOARD_DQ_REFERENCE_MA='+str(d),configuration]
+ p=subprocess.run(list(map(str,command)),cwd=r,env=env,capture_output=True,text=True)
+ assert (p.returncode==0)==(d in (0,20));steps.append(dict(command=list(map(str,command)),returncode=p.returncode,expected_rejection=d not in (0,20),output=p.stdout+p.stderr))
+for d in (0,40,-40,20):
+ command=[gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-DBOARD_DQ_CURRENT_LOOP=1','-DBOARD_REF_CURRENT_LOOP=0','-DBOARD_DQ_REFERENCE_MA='+str(d),configuration]
+ p=subprocess.run(list(map(str,command)),cwd=r,env=env,capture_output=True,text=True)
+ assert (p.returncode==0)==(d!=20);steps.append(dict(command=list(map(str,command)),returncode=p.returncode,expected_rejection=d==20,output=p.stdout+p.stderr))
+configuration.write_text('#include "board_config.h"\n_Static_assert(BOARD_DQ_REFERENCE_MA==20 && BOARD_DQ_PROFILE_ID==0x40008,"ARM default");\n',encoding='utf8')
+run([gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-D__arm__',configuration])
+configuration.write_text('#include "board_config.h"\n_Static_assert(!BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA==0,"DQ disabled");\n',encoding='utf8')
+run([gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-D__arm__','-DBOARD_DQ_CURRENT_LOOP=0',configuration])
 oracle=out/'bounded_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic','-I',r/'control_core',r/'control_core/current_control.c',r/'control_core/foc_math.c',r/'tests/control_core/test_current_control_bounded.c','-lm','-o',oracle])
 print(run([oracle]).strip())
 assert parse_line(b"P1F1,FAILED_CONTROL_TIMING\r\n")["hint"]=="FAILED_CONTROL_TIMING"
 assert parse_line(b"FW1,02-16-55,DQ_REF_ZERO_10NF_ADC250\r\n")
 assert parse_line(b"FW1,02-16-41,DQ_REF_ZERO_10NF_HIGH250\r\n")
+assert parse_line(b"FW1,02-19-33,DQ_REF_Q20_10NF_ADC250\r\n")
 ref_oracle=out/'ref_kcl_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-I',r/'control_core',r/'tests/control_core/test_ref_shadow.c','-lm','-o',ref_oracle])
 print(run([ref_oracle]).strip())
-for reference,vector in ((0,0),):
+for reference,vector in ((0,0),(20,0)):
  tag=str(reference)+('_vector' if vector else '')
  define=['-DBOARD_DQ_VECTOR_DIAGNOSTIC='+str(vector),'-DBOARD_DQ_REFERENCE_MA='+str(reference),'-DBOARD_REF_CURRENT_LOOP=1'];objects=[]
  for p in sources:
@@ -111,26 +126,41 @@ for reference,vector in ((0,0),):
  run([*cpp,'-include',model/'linkage.h','-x','c++','-c',fw/'board/board_pwm.c','-o',board])
  exe=out/(tag+'.exe');run([*cpp,r/'tests/m1/test_ref_current.cpp',board,*objects,'-Wl,--wrap=motor_runtime_poll_feedback','-Wl,--wrap=current_control_step_phase14','-lm','-o',exe])
  text=run([exe]);print(text)
- device_frames=[f.rstrip(b'\r\n')+b'\r\n' for f in re.findall(rb'P1K1,[0-9A-F,]+\r?\n',text.encode())]
- assert [parse_device(f)['reason'] for f in device_frames]==[8,11]
-
- # 首失败帧先于对应动作头；两个Reset串联不能把旧原因带入成功动作。
- nominal=text.encode().split(b'P1K1,',1)[0]
- assert reports(device_frames[0]+nominal)[0]['device_failure']['reason']==8
- joined=reports(device_frames[0]+nominal+nominal)
- assert 'device_failure' in joined[0] and 'device_failure' not in joined[1]
- for f in device_frames:assert parse_line(f)['format']=='P1K1'
- parsed=reports(text.encode());assert len(parsed)==1 and parsed[0]['configuration']['cfg']==0x40007
- # 新cfg捕获201us仅报告；旧normal/diag预算不得跟着改。
- changed=[]
- for raw in text.encode().splitlines():
-  if raw.startswith((b'P1D0,',b'P1D1,')):
-   fields=raw.split(b',');fields[4 if fields[0]==b'P1D0' else 9]=b'000000C9'
-   body=b','.join(fields[:-1])+b',';changed.append(body+f'{binascii.crc_hqx(body,0xffff):04X}'.encode()+b'\r\n')
- assert reports(b''.join(changed))[0]['accepted'] is False
+ parsed=reports(text.encode());assert len(parsed)==1 and parsed[0]['configuration']['cfg']==(0x40008 if reference else 0x40007)
  points=parsed[0]['points'];assert len(points)>=245
- assert max(abs(p['candidate_u_0p1mA']) for p in points)<10
- assert max(abs(p['candidate_v_0p1mA']) for p in points)<10
- assert all(p['ref_u_0p1mA']>500 and abs(p['id'])<2 and abs(p['iq'])<2 for p in points)
+ assert parsed[0]['accepted'] is False
+ if reference==20:
+  assert parse_line(("FW1,02-19-33,DQ_REF_Q20_10NF_ADC250\r\n").encode())['mode']=='DQ_REF_Q20_10NF_ADC250'
+  assert max(p['reference'] for p in points)==20 and points[0]['reference']==0 and points[-1]['reference']<=1
+  print('HOST LOCKED RL MODEL ONLY',json.dumps(parsed[0]['tracking']))
+  assert parsed[0]['tracking']['platform_mean_abs_q_error_mA']<3
+  assert 17<=parsed[0]['tracking']['platform_mean_iq_mA']<=23
+  assert any(p['ccr_u']!=p['ccr_v'] or p['ccr_v']!=p['ccr_w'] for p in points)
+  assert max(abs(p['id']) for p in points)<3
+ else:
+  device_frames=[f.rstrip(b'\r\n')+b'\r\n' for f in re.findall(rb'P1K1,[0-9A-F,]+\r?\n',text.encode())]
+  assert [parse_device(f)['reason'] for f in device_frames]==[8,11]
+
+  # 首失败帧先于对应动作头；两个Reset串联不能把旧原因带入成功动作。
+  nominal=text.encode().split(b'P1K1,',1)[0]
+  assert reports(device_frames[0]+nominal)[0]['device_failure']['reason']==8
+  joined=reports(device_frames[0]+nominal+nominal)
+  assert 'device_failure' in joined[0] and 'device_failure' not in joined[1]
+  for f in device_frames:assert parse_line(f)['format']=='P1K1'
+
+  # 新cfg捕获201us仅报告；旧normal/diag预算不得跟着改。
+  changed=[]
+  for raw in text.encode().splitlines():
+   if raw.startswith((b'P1D0,',b'P1D1,')):
+    fields=raw.split(b',');fields[4 if fields[0]==b'P1D0' else 9]=b'000000C9'
+    body=b','.join(fields[:-1])+b',';changed.append(body+f'{binascii.crc_hqx(body,0xffff):04X}'.encode()+b'\r\n')
+  assert reports(b''.join(changed))[0]['accepted'] is False
+
+
+
+
+  assert max(abs(p['candidate_u_0p1mA']) for p in points)<10
+  assert max(abs(p['candidate_v_0p1mA']) for p in points)<10
+  assert all(p['ref_u_0p1mA']>500 and abs(p['id'])<2 and abs(p['iq'])<2 for p in points)
  evidence['result']='PASS';previous.write_text(json.dumps(evidence,indent=2)+'\n')
- (out/'trace.txt').write_text(text)
+ (out/('trace_20.txt' if reference else 'trace.txt')).write_text(text)

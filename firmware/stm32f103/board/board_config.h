@@ -3,10 +3,10 @@
 #ifndef BOARD_CONFIG_H
 #define BOARD_CONFIG_H
 
-#define BOARD_FIRMWARE_VERSION "02-19-21" /**< 2026-11-02 19:21，Asia/Shanghai；固件变更时更新。 */
+#define BOARD_FIRMWARE_VERSION "02-19-33" /**< 2026-11-02 19:33，Asia/Shanghai；固件变更时更新。 */
 #define BOARD_DEVICE_TIME_HZ 1000000u       /**< 设备时间：每 tick 为 1 us。 */
 #define BOARD_SAMPLING_PROFILE_ID 0x00030001u /**< 20kHz PWM、175us SSI/225us ADC、1kHz原始流；单U400ms配置。 */
-/* 正式ARM默认零指令电流闭环；历史host夹具显式测试旧流程，新夹具用-D启用本路径。 */
+/* 正式ARM默认REF +20mA q指令电流闭环；历史host夹具显式测试旧流程，新夹具用-D启用本路径。 */
 #ifndef BOARD_DQ_CURRENT_LOOP
 #if defined(__arm__) || defined(__ARM_ARCH)
 #define BOARD_DQ_CURRENT_LOOP 1
@@ -24,17 +24,21 @@
 #define BOARD_REF_CURRENT_LOOP 0
 #endif
 #endif
-#define BOARD_DQ_PROFILE_ID (BOARD_DQ_VECTOR_DIAGNOSTIC ? 0x00040005u : (BOARD_REF_CURRENT_LOOP ? 0x00040007u : 0x00040001u))
+#define BOARD_DQ_PROFILE_ID (BOARD_DQ_VECTOR_DIAGNOSTIC ? 0x00040005u : (BOARD_REF_CURRENT_LOOP ? (BOARD_DQ_REFERENCE_MA==20 ? 0x00040008u : 0x00040007u) : 0x00040001u))
 #ifndef BOARD_DQ_REFERENCE_MA
+#if (defined(__arm__) || defined(__ARM_ARCH)) && BOARD_REF_CURRENT_LOOP
+#define BOARD_DQ_REFERENCE_MA 20
+#else
 #define BOARD_DQ_REFERENCE_MA 0
+#endif
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_REFERENCE_MA != 0)
 #error "Fixed zero-vector diagnosis requires DQ infrastructure and zero reference"
 #endif
-#if BOARD_REF_CURRENT_LOOP && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_VECTOR_DIAGNOSTIC || BOARD_DQ_REFERENCE_MA != 0)
-#error "REF feedback requires DQ infrastructure, no vector diagnostic and zero reference"
+#if BOARD_REF_CURRENT_LOOP && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_VECTOR_DIAGNOSTIC || (BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 20))
+#error "REF feedback requires DQ infrastructure, no vector diagnostic and zero or +20mA reference"
 #endif
-#if BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 40 && BOARD_DQ_REFERENCE_MA != -40
+#if !BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 40 && BOARD_DQ_REFERENCE_MA != -40
 #error "Only zero or separately arranged +/-40mA fixed experiments are supported"
 #endif
 /* Issue #26 的 M2 标定：三相同占空比四点 0/30/50/70%，每点 20ms，只取后 10ms 均值。
