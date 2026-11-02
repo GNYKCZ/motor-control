@@ -4,7 +4,7 @@ from pathlib import Path
 
 HEADER='cfg ref count compute latency bench failed start sum_u sum_v zero pole_pairs fault reason'.split()
 TRIP='reason sequence t u v angle detail'.split()
-POINT='index sequence t reference id iq vd vq compute latency limited angle'.split()
+POINT='index sequence t reference id iq vd vq compute latency limited angle duty raw_u raw_v'.split()
 TRACE_HEADER='version pre body total complete overflow frozen trip first freeze_reason freeze_sequence configs generation'.split()
 TRACE_TIMER='stage generation read cr1 cr2 ccmr1 ccmr2 ccer bdtr'.split()
 TRACE_TIMING='stage read psc arr rcr ccr1 ccr2 ccr3'.split()
@@ -14,6 +14,11 @@ TRACE_TAIL='actual total pre body complete overflow'.split()
 TRACE_LAYOUT={'P1T0':TRACE_HEADER,'P1T1':TRACE_SAMPLE,'P1T2':TRACE_TIMER,
               'P1T3':TRACE_TIMING,'P1T4':TRACE_GPIO,'P1T5':TRACE_TAIL}
 FLAG_VALID,FLAG_EDGE,FLAG_PRE,FLAG_POST=1,2,4,8
+# 四点标定的固定序列与P1D0零偏分母；来自固件BOARD_DQ_CAL_*常量，工具端只做交叉核对。
+CAL_DUTIES=(0,540,900,1260)
+CAL_POINT_US=20000   # 每点窗口
+CAL_SETTLE_US=10000  # 每点前10ms丢弃，只平均后10ms
+NOMINAL_A_PER_COUNT=3.3/(4096*0.02*50) # 名义增益，不是绝对电流校准
 def signed(x):return x-0x100000000 if x&0x80000000 else x
 
 def parse(raw):
@@ -71,6 +76,46 @@ def finish_block(header,points,trip):
         return dict(status='DIAGNOSTIC_COMPLETE',accepted=False,diagnostic_only=True,configuration=header,
             points=len(points),maximum_abs_id_mA=max(abs(p['id']) for p in points),maximum_abs_iq_mA=max(abs(p['iq']) for p in points),
             calibration_verified=False,limits='Fixed equal PWM, PI never applied; this is not closed-loop acceptance')
+    if header['cfg']==0x40003:
+        if header['ref'] or header['zero']!=7453 or header['pole_pairs']!=7 or header['reason']!=4 or header['bench']!=32 or header['failed'] or header['compute']>200 or header['latency']:
+            raise ValueError('Four-point calibration qualification')
+        if not 76<=header['count']<=86 or len(points)!=header['count']:
+            raise ValueError('Four-point observation count')
+        groups={d:[] for d in CAL_DUTIES}
+        for i,p in enumerate(points):
+            if (p['index']!=i or p['reference'] or p['vd'] or p['vq'] or p['latency']
+                    or p['compute']>200 or p['angle']>16383 or p['limited'] not in (0,1)):
+                raise ValueError('Calibration is not a fixed zero-reference record')
+            if p['duty'] not in groups or not 0<=p['raw_u']<=4095 or not 0<=p['raw_v']<=4095:
+                raise ValueError('Calibration field range')
+            if i and ((p['sequence']-points[i-1]['sequence'])&0xffffffff!=1
+                      or not 990<=(p['t']-points[i-1]['t'])&0xffffffff<=1010):
+                raise ValueError('Calibration raw sequence gap')
+            groups[p['duty']].append(p)
+        if [p['duty'] for p in points]!=[d for d in CAL_DUTIES for _ in groups[d]]:
+            raise ValueError('Calibration duty not in fixed ascending blocks')
+        # 前三点各约20条；最后一点还承载期限余量样本，允许到26条，但后10ms窗口仍必须有10条。
+        if any(not 17<=len(groups[d])<=22 for d in CAL_DUTIES[:-1]) or not 17<=len(groups[CAL_DUTIES[-1]])<=26:
+            raise ValueError('Calibration point sample count')
+        zero_u=header['sum_u']/512.0;zero_v=header['sum_v']/512.0
+        windows=[]
+        for index,duty in enumerate(CAL_DUTIES):
+            low=index*CAL_POINT_US+CAL_SETTLE_US
+            high=(index+1)*CAL_POINT_US
+            subset=[p for p in groups[duty]
+                    if low<=(0xffffffff&(p['t']-header['start']))<high]
+            if len(subset)<8: raise ValueError('Calibration missing 10..20ms stable window')
+            mean_u=sum(p['raw_u'] for p in subset)/len(subset)
+            mean_v=sum(p['raw_v'] for p in subset)/len(subset)
+            windows.append(dict(duty=duty,samples=len(subset),mean_u_count=round(mean_u,4),mean_v_count=round(mean_v,4),
+                offset_u_count=round(mean_u-zero_u,4),offset_v_count=round(mean_v-zero_v,4),
+                offset_u_mA=round((mean_u-zero_u)*NOMINAL_A_PER_COUNT*1000,3),
+                offset_v_mA=round((mean_v-zero_v)*NOMINAL_A_PER_COUNT*1000,3)))
+        return dict(status='CALIBRATION_COMPLETE',accepted=False,diagnostic_only=True,calibration_verified=False,
+            configuration=header,points=len(points),windows=windows,
+            maximum_abs_id_mA=max(abs(p['id']) for p in points),maximum_abs_iq_mA=max(abs(p['iq']) for p in points),
+            note='M2: fit offset=b0+k*duty over the 10..20ms windows; mA uses nominal gain only',
+            limits='Four-point equal-duty calibration, PI never applied; not absolute current calibration')
     return analyze(header,points)
 
 def parse_trace(frame):
@@ -152,8 +197,9 @@ def read_trace(frames):
         # 启动相位必须与验收几何一致；停机阶段只记录实际值，被破坏的配置是证据而不是格式错误。
         if entry['stage']<=2 and (entry['psc'] or entry['arr']!=1800 or entry['rcr']!=39):
             raise ValueError('trace timer setup')
-        if entry['stage'] in (1,2) and (entry['ccr1'],entry['ccr2'],entry['ccr3'])!=(900,900,900):
-            raise ValueError('trace fixed fifty-percent compare')
+        # 四点标定从0%起步，旧零矢量块是900；两者都要求三相同值，不允许出现矢量。
+        if entry['stage'] in (1,2) and len({entry['ccr1'],entry['ccr2'],entry['ccr3']})!=1:
+            raise ValueError('trace unequal compare in action')
     for entry in gpio:
         if entry['stage'] in (1,2) and (entry['crh']&0xfff)!=0xaaa:raise ValueError('trace AF pins in action')
         if entry['stage'] in (0,3) and (entry['crh']&0xfff)!=0x222:raise ValueError('trace idle pins')

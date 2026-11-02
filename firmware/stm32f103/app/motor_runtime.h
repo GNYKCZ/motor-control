@@ -139,6 +139,9 @@ bool motor_runtime_commit_output_at(uint32_t generation, uint32_t now_us);
 bool motor_runtime_current_is_active(uint32_t generation);
 /** 提交必须仍对应最新完整原始帧，禁止前台旧计算覆盖新输入。 */
 bool motor_runtime_current_sample_matches(uint32_t generation,uint32_t sequence,uint32_t sample_us);
+/** 四点占空比标定的只读常量：按动作起始后elapsed返回该样本归属点的CCR tick。
+ * 非诊断构建恒返回0；返回值是板级批准的固定序列，不随串口或采样值改变。 */
+uint16_t motor_runtime_calibration_duty(uint32_t elapsed_us);
 /** board持锁：开门事务前后核对绝对期限，不调度、不复制状态。 */
 bool motor_runtime_output_deadline_reached(uint32_t now_us);
 /** UART错误/格式/CRC/超时：仅ARMED/STARTING/ACTIVE锁存通信故障并先停。 */

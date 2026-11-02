@@ -36,7 +36,7 @@ oracle=out/'bounded_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic','-I',r/'control_core',r/'control_core/current_control.c',r/'control_core/foc_math.c',r/'tests/control_core/test_current_control_bounded.c','-lm','-o',oracle])
 print(run([oracle]).strip())
 assert parse_line(b"P1F1,FAILED_CONTROL_TIMING\r\n")["hint"]=="FAILED_CONTROL_TIMING"
-for reference,vector in ((0,0),(40,0),(-40,0),(0,1)):
+for reference,vector in ((0,1),(0,0),(40,0),(-40,0)):
  tag=str(reference)+('_vector' if vector else '')
  define=['-DBOARD_DQ_VECTOR_DIAGNOSTIC='+str(vector),'-DBOARD_DQ_REFERENCE_MA='+str(reference)];objects=[]
  for p in sources:
@@ -52,7 +52,13 @@ for reference,vector in ((0,0),(40,0),(-40,0),(0,1)):
  failure_report=reports(failure.encode())[0];assert failure_report['accepted'] is False and failure_report['first_trip_name']=='raw_u' and failure_report['trace_index_complete']
  (out/(tag+'_trace.txt')).write_text(text,encoding='utf-8');parsed=reports(text.encode());assert len(parsed)==4
  for report in parsed:
-  assert (report['status']=='DIAGNOSTIC_COMPLETE' and report['accepted'] is False) if vector else (report['plateau_max_q_error_mA']<=6 and report['maximum_abs_id_mA']<=2),report
+  if vector:
+   # 四点标定：0/30/50/70%各20ms；只取每点后10ms窗口，工具不重跑控制器。
+   assert report['status']=='CALIBRATION_COMPLETE' and report['accepted'] is False,report
+   assert [w['duty'] for w in report['windows']]==[0,540,900,1260],report['windows']
+   assert all(w['samples']>=8 for w in report['windows']),report['windows']
+  else:
+   assert report['plateau_max_q_error_mA']<=6 and report['maximum_abs_id_mA']<=2,report
   assert report['configuration']['ref']==reference
  frame=next(line+'\r\n' for line in text.splitlines() if line.startswith('P1D1,'))
  damaged=bytearray(frame.encode());damaged[8]=ord('F') if damaged[8]!=ord('F') else ord('0')
@@ -82,7 +88,8 @@ for reference,vector in ((0,0),(40,0),(-40,0),(0,1)):
   assert normal['stages']==[0,1,2,3],normal['stages']
   assert normal['header']['pre']==16 and normal['header']['trip']==0xffffffff
   assert normal['header']['frozen'] and normal['header']['freeze_reason']==0xffffffff
-  assert sum(1 for s in normal['samples'] if s['stage']==2)>=15
+  # 四点标定动作约84ms，动作段样本应覆盖全部四点而不是旧的单点15条。
+  assert sum(1 for s in normal['samples'] if s['stage']==2)>=80
   assert all(s['flags']&1 for s in normal['samples'])
   trip=blocks['TRIP'][0]
   assert trip['complete'] and trip['header']['freeze_reason']==1 and trip['trip_index']!=0xffffffff
@@ -108,6 +115,7 @@ for reference,vector in ((0,0),(40,0),(-40,0),(0,1)):
   # 通用采集不能把原始记录帧当成无效行。
   for phase in ('LOW225','HIGH250'):
    assert parse_line(('FW1,01-13-07,DQ_VEC0_'+phase+'\r\n').encode())['mode'].endswith(phase)
+  assert parse_line(b'FW1,01-22-30,DQ_VEC0_CAL4\r\n')['mode']=='DQ_VEC0_CAL4'
   assert parse_line(([line for line in wire.splitlines() if line.startswith('P1T')][0]+'\r\n').encode())['format']=='P1T0'
   damaged=bytearray(wire.encode());spot=damaged.find(b'P1T1,');damaged[spot+6]=ord('F') if damaged[spot+6]!=ord('F') else ord('0')
   try: trace_reports(bytes(damaged)); raise AssertionError('corrupted trace accepted')

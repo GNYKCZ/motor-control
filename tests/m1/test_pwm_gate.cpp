@@ -104,7 +104,7 @@ bool board_get_update_time_us(uint32_t *event) {
 static char scan_wire[257];
 static bool capture_flow;
 static unsigned flow_count;
-static char flow_lines[128][257];
+static char flow_lines[256][257];
 static unsigned count_flow(const char *prefix)
 {
     unsigned count=0u;
@@ -114,7 +114,7 @@ static unsigned count_flow(const char *prefix)
 bool board_serial_is_busy(void) { return false; }
 bool board_start_serial_write(const char *bytes,uint32_t length)
 { CHECK(length<=256u);std::memcpy(scan_wire,bytes,length);scan_wire[length]='\0';
-  if (capture_flow) { CHECK(flow_count<128u);std::memcpy(flow_lines[flow_count++],scan_wire,length+1u); }
+  if (capture_flow) { CHECK(flow_count<256u);std::memcpy(flow_lines[flow_count++],scan_wire,length+1u); }
   return true; }
 #else
 bool board_serial_is_busy(void) { return true; }

@@ -36,7 +36,12 @@ static void dq_prepare(uint16_t angle=7453u)
 {
     dq_arm(angle);
     open_window();CHECK(status().state==MOTOR_RUNTIME_ACTIVE && enables==1u && early_enables==0u);
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    /* 四点标定从0%起步：启动预装与首个UEV有效值都是0%，三相同值无中间矢量。 */
+    CHECK(active_ticks[0]==0u && active_ticks[1]==0u && active_ticks[2]==0u);
+#else
     CHECK(active_ticks[0]==900u && active_ticks[1]==900u && active_ticks[2]==900u);
+#endif
 }
 static void dq_frame(uint32_t event,uint16_t u=2027u,uint16_t v=2028u,bool compute=true)
 {
@@ -46,24 +51,22 @@ static void dq_frame(uint32_t event,uint16_t u=2027u,uint16_t v=2028u,bool compu
 int main(void)
 {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-    for (uint16_t phase : {225u,250u}) {
-        boot_phase_us=phase;reset();command_enable_version_report();CHECK(command_poll(now_us));
-        CHECK(std::strstr(scan_wire, phase==225u ? "DQ_VEC0_LOW225" : "DQ_VEC0_HIGH250"));
-        if (phase==250u) {
-            fixed_angle=true;button_steps(true,300u);CHECK(motor_runtime_restart_zero());
-            button_steps(true,512u);button_steps(false,30u);
-            motor_action_t a;motor_log_snapshot_t l;CHECK(motor_runtime_read_reply(&l,&a));
-            CHECK(enables==0u && a.id==0u);check_closed();
-        }
-    }
+    /* 四点标定固定225us采样相位，横幅不再随相位重报；一次复位只给一次手势。 */
+    reset();command_enable_version_report();CHECK(command_poll(now_us));
+    CHECK(std::strstr(scan_wire,"FW1,") && std::strstr(scan_wire,"DQ_VEC0_CAL4"));
+    fixed_angle=true;button_steps(true,300u);CHECK(motor_runtime_restart_zero());
+    button_steps(true,512u);button_steps(false,30u);
+    motor_action_t a;motor_log_snapshot_t l;CHECK(motor_runtime_read_reply(&l,&a));
+    CHECK(enables==0u && a.id==0u);check_closed();
 #endif
     for (uint16_t angle : {0u,4096u,7453u,16000u}) {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-        boot_phase_us=angle==4096u ? 250u : 225u;
+        boot_phase_us=225u;
 #endif
         dq_prepare(angle);motor_log_snapshot_t log;motor_action_t action;CHECK(motor_runtime_read_reply(&log,&action));
         uint32_t event=action.started_us;double iu=0,iv=0,previous_u=0,previous_v=0;
-        for (unsigned k=0u;k<=(BOARD_DQ_VECTOR_DIAGNOSTIC ? 19u : 250u);++k) {
+        const unsigned frames=BOARD_DQ_VECTOR_DIAGNOSTIC ? 89u : 250u;
+        for (unsigned k=0u;k<=frames;++k) {
             if (BOARD_DQ_VECTOR_DIAGNOSTIC) { timer_tick(event+k*1000u-now_us); }
             else { now_us=event+k*1000u; }
             if (k) { natural_update();TIM1_UP_IRQHandler(); }
@@ -72,16 +75,27 @@ int main(void)
             double a=std::exp(-5.5*0.000773/0.0008),b=std::exp(-5.5*0.000227/0.0008);
             iu=a*iu+(1-a)*previous_u/5.5;iu=b*iu+(1-b)*vu/5.5;
             iv=a*iv+(1-a)*previous_v/5.5;iv=b*iv+(1-b)*vv/5.5;previous_u=vu;previous_v=vv;
-            if (BOARD_DQ_VECTOR_DIAGNOSTIC) { timer_tick(diag_trace_adc_phase()+2u); }
-            else { now_us+=227u; }
+            if (BOARD_DQ_VECTOR_DIAGNOSTIC) {
+                /* 每点后10ms核对实际占空比：切换在边界后的第二个更新事件才装入，
+                 * 因此只核对 k%20>=12 的窗口，边界样本允许仍属上一占空比。 */
+                if (k<80u && k%20u>=12u) {
+                    static const uint16_t expected_duty[4]={0u,540u,900u,1260u};
+                    uint16_t duty=expected_duty[k/20u];
+                    CHECK(active_ticks[0]==duty && active_ticks[1]==duty && active_ticks[2]==duty);
+                }
+                timer_tick(diag_trace_adc_phase()+2u);
+            } else { now_us+=227u; }
             sample(true,(uint16_t)std::lround(2027.0+iu/BOARD_NOMINAL_A_PER_COUNT),(uint16_t)std::lround(2028.0+iv/BOARD_NOMINAL_A_PER_COUNT));
             current_loop_poll();
-            if (k<(BOARD_DQ_VECTOR_DIAGNOSTIC ? 19u : 250u)) { CHECK(status().state==MOTOR_RUNTIME_ACTIVE); }
-            if (BOARD_DQ_VECTOR_DIAGNOSTIC) { CHECK(active_ticks[0]==900u && active_ticks[1]==900u && active_ticks[2]==900u); }
+            if (!BOARD_DQ_VECTOR_DIAGNOSTIC && k<250u) { CHECK(status().state==MOTOR_RUNTIME_ACTIVE); }
         }
         CHECK(status().state==MOTOR_RUNTIME_DISABLED && status().fault_flags==0u);check_closed();
         CHECK(motor_runtime_read_reply(&log,&action) && action.reason==MOTOR_ACTION_DURATION);
-        CHECK(BOARD_DQ_VECTOR_DIAGNOSTIC ? action.ended_us-action.requested_us==20000u : action.ended_us-action.started_us==250227u);
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+        CHECK(action.ended_us-action.requested_us==BOARD_DQ_CAL_DURATION_US);
+#else
+        CHECK(action.ended_us-action.started_us==250227u);
+#endif
         for (unsigned i=0u;i<260u;++i) { if (current_loop_report_poll()) { std::fputs(scan_wire,stdout); } }
         button_steps(true,21u);button_steps(false,21u);CHECK(enables==1u);
     }
@@ -133,7 +147,8 @@ int main(void)
     for (unsigned k=0u;k<4u;++k) {
         dq_frame(action.started_us+k*1000u,2040u,2045u);
         CHECK(status().state==MOTOR_RUNTIME_ACTIVE);
-        CHECK(pwm_tim1.CCR1.value==900u && pwm_tim1.CCR2.value==900u && pwm_tim1.CCR3.value==900u);
+        /* 第0点(0%)期间PI结果一律丢弃，三路CCR保持0。 */
+        CHECK(pwm_tim1.CCR1.value==0u && pwm_tim1.CCR2.value==0u && pwm_tim1.CCR3.value==0u);
     }
     motor_runtime_stop();capture_flow=true;flow_count=0u;
     for (unsigned k=0u;k<8u;++k) { (void)current_loop_report_poll(); }
@@ -163,16 +178,17 @@ int main(void)
             for (unsigned i=0u;i<flow_count;++i) { std::fputs(flow_lines[i],stderr); }
             std::fprintf(stderr,"DQ_TRACE_%s_END\n",tag);
         };
-        auto run_20ms=[&]() {
+        auto run_full_action=[&]() {
             motor_log_snapshot_t l;motor_action_t a;CHECK(motor_runtime_read_reply(&l,&a));
             uint32_t ev=a.started_us;
-            for (unsigned k=0u;k<=19u;++k) {
+            /* 四点各20ms加余量：跑满到独立期限停机，第4点后10ms窗口不缺失。 */
+            for (unsigned k=0u;k<=89u;++k) {
                 timer_tick(ev+k*1000u-now_us);
                 if (k) { natural_update();TIM1_UP_IRQHandler(); }
                 timer_tick(227u);sample(true,2027u,2028u);current_loop_poll();
             }
         };
-        dq_prepare();run_20ms();
+        dq_prepare();run_full_action();
         CHECK(status().state==MOTOR_RUNTIME_DISABLED && status().fault_flags==0u);
         drain("NORMAL",true);
         dq_prepare();CHECK(motor_runtime_read_reply(&log,&action));
@@ -213,6 +229,6 @@ int main(void)
         check_closed();
     }
 #endif
-    std::puts(BOARD_DQ_VECTOR_DIAGNOSTIC ? "PASS fixed equal-PWM diagnostic: no PI application, independent20ms deadline, biased observer, unchanged trips/STOP/Break; no closed-loop acceptance" : "PASS actual DQ runtime/board/current_control: zero and fixed signed references, four angles, bounded RL, trace, STOP/Break, mailbox overwrite, raw trip, movement, deadline, one gesture");
+    std::puts(BOARD_DQ_VECTOR_DIAGNOSTIC ? "PASS four-point 0/30/50/70% calibration: one gesture, 20ms per point, PI never applied, biased observer, unchanged trips/STOP/Break; no closed-loop acceptance" : "PASS actual DQ runtime/board/current_control: zero and fixed signed references, four angles, bounded RL, trace, STOP/Break, mailbox overwrite, raw trip, movement, deadline, one gesture");
     return 0;
 }

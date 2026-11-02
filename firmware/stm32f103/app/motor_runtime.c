@@ -4,7 +4,6 @@
 #include "board_config.h"
 #include "board_io.h"
 #include "current_loop.h"
-#include "diag_trace.h"
 #include <stddef.h>
 
 #if (defined(MOTOR_GATE_TEST_PROFILES) || defined(MOTOR_LOCAL_PULSE_BASELINE)) && (defined(__ARM_ARCH) || defined(__arm__))
@@ -20,7 +19,12 @@ static const pwm_profile_t test_profile = {{100u,200u,300u,40u},10000u,1000u};
 /* 商家标称R/L推导的12V低能量候选，不代表实测电流上界；只能由本地新手势消耗一次。 */
 #if BOARD_SCAN_ENABLED
 #if BOARD_DQ_CURRENT_LOOP
-static const pwm_profile_t local_profile = {{900u,900u,900u,144u},3000u,BOARD_DQ_VECTOR_DIAGNOSTIC ? 20000u : 270000u};
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+/* 四点标定：启动预装0%，动作内按时间逐点切到30/50/70%，每点20ms。 */
+static const pwm_profile_t local_profile = {{BOARD_DQ_CAL_DUTY_0,BOARD_DQ_CAL_DUTY_0,BOARD_DQ_CAL_DUTY_0,144u},3000u,BOARD_DQ_CAL_DURATION_US};
+#else
+static const pwm_profile_t local_profile = {{900u,900u,900u,144u},3000u,270000u};
+#endif
 #elif BOARD_SINGLE_U
 static const pwm_profile_t local_profile = {{900u,0u,0u,144u},3000u,420000u};
 #elif BOARD_ALIGNMENT_MODE == 1
@@ -45,10 +49,14 @@ static uint32_t scan_applied_us, scan_submit_deadline_us;
 static unsigned scan_requested_step;
 static bool scan_pending;
 static bool button_spent, button_raw, button_seen, still_seen, fault_seen;
-/* DQ_VEC0相位对照：一次Reset允许两次手势，第一次225us低电平窗、第二次250us。 */
-static uint8_t button_count;
 static unsigned button_phase; /**< 0等稳定释放，1READY，2PRESSED；spent独立锁住本启动机会。 */
 static uint32_t button_last_us, button_changed_us, still_since_us;
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+/* 四点标定：三相同占空比，只引入共模相关的测量偏移；顺序固定0/30/50/70%。 */
+static const uint16_t calibration_duty[BOARD_DQ_CAL_POINTS]={
+    BOARD_DQ_CAL_DUTY_0,BOARD_DQ_CAL_DUTY_30,BOARD_DQ_CAL_DUTY_50,BOARD_DQ_CAL_DUTY_70};
+static unsigned calibration_point; /**< 已请求生效的点下标；只允许逐点前进，不跳点。 */
+#endif
 static uint16_t position_previous;
 static int32_t position_count, still_min, still_max, action_origin;
 static const pwm_profile_t *output_profile;
@@ -199,7 +207,7 @@ void motor_runtime_init(void)
     runtime_status = initial_status;
     runtime_status.state = MOTOR_RUNTIME_BOOT;
     runtime_status.pwm_is_permanently_blocked = motor_runtime_output_profile_count()==0u;
-    last_action=(motor_action_t){0}; button_spent=false; button_phase=0u; button_seen=false; button_count=0u;
+    last_action=(motor_action_t){0}; button_spent=false; button_phase=0u; button_seen=false;
     zero_began_us=0u; zero_ended_us=0u;
     zero_explicit=false;
     current_capture=(motor_current_snapshot_t){0};
@@ -353,6 +361,9 @@ bool motor_runtime_pulse(void)
 #if BOARD_DQ_CURRENT_LOOP
         current_loop_begin(output_generation,runtime_status.estimated_offset);
 #endif
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+        calibration_point=0u; /* 每次动作都从0%起步，不跨动作沿用上一点。 */
+#endif
         accepted=runtime_status.state==MOTOR_RUNTIME_STARTING
             && board_prepare_pulse(output_profile->ticks,output_generation);
     }
@@ -476,6 +487,46 @@ bool motor_runtime_commit_scan_point(uint32_t generation, unsigned step, uint32_
     schedule_output_deadline(); return runtime_status.state==MOTOR_RUNTIME_ACTIVE;
 }
 
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+/** 已持锁：按动作起始后的elapsed推进标定点，只允许逐点前进，跳点或板级拒绝即停机。
+ * 板级在最近一次UEV后的安全窗口写入，下一个UEV才装入；因此边界上的1..2条样本
+ * 可能仍属上一占空比，拟合只用每点后10ms，边界样本不参与。 */
+static bool calibration_advance(uint32_t elapsed_us)
+{
+    unsigned point=(unsigned)(elapsed_us/BOARD_DQ_CAL_POINT_US);
+    if (elapsed_us>=0x80000000u) {
+        motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
+        return false;
+    }
+    if (point<=calibration_point) { return true; }
+    if (point>=BOARD_DQ_CAL_POINTS) {
+        /* 已到最后一点：超出窗口的部分不再切换，保持70%直到独立期限停机。 */
+        if (calibration_point==BOARD_DQ_CAL_POINTS-1u) { return true; }
+        motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
+        return false;
+    }
+    if (point!=calibration_point+1u
+        || !board_set_cal_duty(calibration_duty[point],output_generation,point)) {
+        motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
+        return false;
+    }
+    calibration_point=point;
+    return true;
+}
+#endif
+
+uint16_t motor_runtime_calibration_duty(uint32_t elapsed_us)
+{
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+    unsigned point=(unsigned)(elapsed_us/BOARD_DQ_CAL_POINT_US);
+    if (point>=BOARD_DQ_CAL_POINTS) { point=BOARD_DQ_CAL_POINTS-1u; }
+    return calibration_duty[point];
+#else
+    (void)elapsed_us;
+    return 0u;
+#endif
+}
+
 void motor_runtime_handle_sample(const motor_sample_t *sample)
 {
     uint32_t previous_mask = board_enter_critical();
@@ -582,24 +633,38 @@ void motor_runtime_handle_sample(const motor_sample_t *sample)
     if (is_valid && runtime_status.state==MOTOR_RUNTIME_ACTIVE) {
         int32_t du=(int32_t)sample->raw_current_u_count*512-(int32_t)runtime_status.estimated_offset.sum_u_count;
         int32_t dv=(int32_t)sample->raw_current_v_count*512-(int32_t)runtime_status.estimated_offset.sum_v_count;
-        if (!offset_is_continuous || du>128*512 || du< -128*512 || dv>128*512 || dv< -128*512
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+        /* 诊断构建用103mA小电流线暴露异常。 */
+        const int32_t current_limit=128*512;
+#else
+        /* 闭环构建是硬件保护，不是实验诊断线：1500 count≈1.21A(约80%额定)，
+         * 避免补偿后的PI过渡过冲被小电流门限误判。 */
+        const int32_t current_limit=1500*512;
+#endif
+        if (!offset_is_continuous || du>current_limit || du< -current_limit || dv>current_limit || dv< -current_limit
 #if !BOARD_DQ_VECTOR_DIAGNOSTIC
             /* 闭环构建保留W推算判据；诊断构建下W由已知共模偏移翻倍必然越线(#26)，
              * 只保留原始U/V，W留给事后从P1T1的raw_u/raw_v复算。 */
-            || du+dv>128*512 || du+dv< -128*512
+            || du+dv>current_limit || du+dv< -current_limit
 #endif
             || sample->raw_current_u_count==0u
             || sample->raw_current_u_count==4095u || sample->raw_current_v_count==0u || sample->raw_current_v_count==4095u) {
             unsigned why=!offset_is_continuous ? 5u : ((sample->raw_current_u_count==0u || sample->raw_current_u_count==4095u
                 || sample->raw_current_v_count==0u || sample->raw_current_v_count==4095u) ? 4u
-                : ((du>128*512 || du< -128*512) ? 1u : ((dv>128*512 || dv< -128*512) ? 2u : 3u)));
+                : ((du>current_limit || du< -current_limit) ? 1u : ((dv>current_limit || dv< -current_limit) ? 2u : 3u)));
             int32_t detail=why==1u ? du : (why==2u ? dv : (why==3u ? -du-dv : 0));
             current_loop_capture_trip(why,sample,detail);
             motor_runtime_latch_fault(MOTOR_FAULT_EXPERIMENT);
         } else if (BOARD_DQ_VECTOR_DIAGNOSTIC ? (int32_t)(sample->current_completed_us-pulse_deadline_us)>=0
                    : sample->current_completed_us-last_action.started_us>=250000u) {
             last_action.reason=MOTOR_ACTION_DURATION;motor_runtime_stop();
-        } else { current_loop_queue(sample); }
+        } else {
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+            /* 点推进只由已通过校验的样本时间驱动；失败时latch_fault已撤销代次，随后queue会被拒。 */
+            (void)calibration_advance(sample->current_completed_us-last_action.started_us);
+#endif
+            current_loop_queue(sample);
+        }
     }
 #endif
     if (is_valid) {
@@ -804,17 +869,9 @@ void motor_runtime_poll_button(bool pressed, uint32_t now_us)
         if (button_phase==0u && !pressed) { button_phase=1u; }
         else if (button_phase==1u && pressed) { button_phase=2u; }
         else if (button_phase==2u && !pressed) {
-            /* DQ_VEC0对照：第一次手势用启动时的225us；第二次手势前切到250us并重装CCR2。
-             * 不重新采零，两组共用同一次静态零偏，只改变采样位置。 */
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-            if (button_count==1u) {
-                if (board_set_adc_phase(250u)) { diag_trace_set_adc_phase(250u); }
-            }
-            ++button_count;
-            if (button_count>=2u) { button_spent=true; } /* 第二次后关闭，只有Reset可建新机会。 */
-#else
-            button_spent=true; /* 其他构建仍保持一次Reset只允许一次输出。 */
-#endif
+            /* 四点标定一次手势跑完0/30/50/70%，不再用第二次手势只做相位对照；
+             * 每次Reset只给一次输出机会，避免半程数据被误拼成两次动作。 */
+            button_spent=true;
             last_action=(motor_action_t){1u,board_get_time_us(),0u,0u,MOTOR_ACTION_REJECTED,0u};
             action_origin=position_count;
             bool still=still_seen && board_get_time_us()-still_since_us>=250000u;

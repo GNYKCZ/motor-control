@@ -4,10 +4,8 @@
 #include "board_io.h"
 #include "motor_runtime.h"
 #include "board_config.h"
-#include "diag_trace.h"
 #include "current_loop.h"
 #include <stddef.h>
-#include <string.h>
 
 enum { REPLY_OK=0, REPLY_FORMAT=1, REPLY_CRC=2, REPLY_SEQUENCE=3,
        REPLY_DENIED=4, REPLY_UART=5, REPLY_TIMEOUT=6, REPLY_SNAPSHOT=7 };
@@ -41,9 +39,6 @@ static const uint8_t alignment_widths[28]={8,2,2,2,8,8,2,2,2,2,2,4,8,8,8,8,
 enum { FLOW_OFF, FLOW_WAIT, FLOW_ZERO, FLOW_READY, FLOW_FAILED, FLOW_FINISHED };
 static unsigned flow_state, flow_notice;
 static unsigned version_report; /* 0未启用、1待发送、2本启动已发送。 */
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-static uint16_t reported_phase; /* 上次横幅对应的ADC相位；第二次手势切到250us后重报。 */
-#endif
 static volatile bool flow_enabled, flow_cancelled; /* UART IRQ取消与前台准备共用，重开事务另有短锁。 */
 static bool flow_zero_pending, flow_result_pending, flow_result_seen;
 static uint8_t flow_zero_result;
@@ -269,10 +264,6 @@ void command_enable_version_report(void)
 
 static bool report_version(void)
 {
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-    /* 第二次手势把相位切到250us后需要重报横幅，否则串口仍显示LOW225。 */
-    if (version_report==2u && diag_trace_adc_phase()!=reported_phase) { version_report=1u; }
-#endif
 #if BOARD_DQ_CURRENT_LOOP
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
 #define FIRMWARE_MODE "DQ_VEC0"
@@ -299,12 +290,9 @@ static bool report_version(void)
 #define FIRMWARE_MODE "SCAN_POS"
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-    static const char low[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_LOW225\r\n";
-    static const char high[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_HIGH250\r\n";
-    static const char invalid[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_INVALID\r\n";
-    uint16_t phase=diag_trace_adc_phase();
-    const char *line=phase==250u ? high : (phase==225u ? low : invalid);
-    size_t length=strlen(line);
+    /* 四点标定：0/30/50/70%各20ms，单次复位一次手势；ADC相位固定225us，不再对照切换。 */
+    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4\r\n";
+    size_t length=sizeof(line)-1u;
 #else
     static const char line[]="FW1," BOARD_FIRMWARE_VERSION "," FIRMWARE_MODE "\r\n";
     size_t length=sizeof(line)-1u;
@@ -313,9 +301,6 @@ static bool report_version(void)
     if (board_serial_is_busy()) { return true; }
     if (board_start_serial_write(line,length)) {
         version_report=2u;
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-        reported_phase=phase;
-#endif
     }
     return true;
 }

@@ -3,7 +3,7 @@
 #ifndef BOARD_CONFIG_H
 #define BOARD_CONFIG_H
 
-#define BOARD_FIRMWARE_VERSION "01-14-00" /**< 2026-11-01 14:00，Asia/Shanghai；固件变更时更新。 */
+#define BOARD_FIRMWARE_VERSION "01-22-34" /**< 2026-11-01 22:34，Asia/Shanghai；固件变更时更新。 */
 #define BOARD_DEVICE_TIME_HZ 1000000u       /**< 设备时间：每 tick 为 1 us。 */
 #define BOARD_SAMPLING_PROFILE_ID 0x00030001u /**< 20kHz PWM、175us SSI/225us ADC、1kHz原始流；单U400ms配置。 */
 /* 正式ARM默认零指令电流闭环；历史host夹具显式测试旧流程，新夹具用-D启用本路径。 */
@@ -22,7 +22,7 @@
 #define BOARD_DQ_VECTOR_DIAGNOSTIC 0
 #endif
 #endif
-#define BOARD_DQ_PROFILE_ID (BOARD_DQ_VECTOR_DIAGNOSTIC ? 0x00040002u : 0x00040001u)
+#define BOARD_DQ_PROFILE_ID (BOARD_DQ_VECTOR_DIAGNOSTIC ? 0x00040003u : 0x00040001u)
 #ifndef BOARD_DQ_REFERENCE_MA
 #define BOARD_DQ_REFERENCE_MA 0
 #endif
@@ -31,6 +31,22 @@
 #endif
 #if BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 40 && BOARD_DQ_REFERENCE_MA != -40
 #error "Only zero or separately arranged +/-40mA fixed experiments are supported"
+#endif
+/* Issue #26 的 M2 标定：三相同占空比四点 0/30/50/70%，每点 20ms，只取后 10ms 均值。
+ * 0% 使三相低侧同时导通，是制动状态，标定期间电机必须保持静止；100% 不选，
+ * 避免高侧长时间导通让自举电容掉电，把驱动异常混入测量偏移。
+ * 选点依据为实测偏移随共模单调：0%≈0、50%≈60mA、70%≈86mA、100%>206mA 且叠加自举异常。 */
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+#define BOARD_DQ_CAL_POINTS 4u                                  /**< 固定四点，不随串口改变。 */
+#define BOARD_DQ_CAL_POINT_US 20000u                            /**< 每点观察窗口，后10ms用于均值。 */
+#define BOARD_DQ_CAL_SETTLE_US 10000u                           /**< 每点前10ms只丢弃，不参与拟合。 */
+#define BOARD_DQ_CAL_DURATION_US (BOARD_DQ_CAL_POINTS*BOARD_DQ_CAL_POINT_US+5000u)
+/* 5000us 余量覆盖启动等待1..3ms与点切换的一个更新周期，保证第4点完整20ms；
+ * 输出中三相始终相同占空比，理想线电压为0，延长不增加稳态电流。 */
+#define BOARD_DQ_CAL_DUTY_0 0u      /**< 0%，低侧常通。 */
+#define BOARD_DQ_CAL_DUTY_30 540u   /**< 30%，ARR1800。 */
+#define BOARD_DQ_CAL_DUTY_50 900u   /**< 50%。 */
+#define BOARD_DQ_CAL_DUTY_70 1260u  /**< 70%。 */
 #endif
 /* 外设时钟/ARR/RCR/比较值只由 m1_sampling.ioc 生成，不在本头复制第二套参数。 */
 #define BOARD_ENCODER_TRANSFER_LIMIT_US 40u /**< 24 bit / 1.125 MHz 约 21.34 us，40 us 为软件上限。 */
@@ -58,6 +74,10 @@
 #endif
 #define BOARD_SEQUENCE_POINTS (BOARD_SINGLE_U ? 1u : (BOARD_ALIGNMENT_MODE ? 2u : 7u))
 #define BOARD_SEQUENCE_LIMIT_US (BOARD_ALIGNMENT_MODE ? 420000u : 1420000u)
+/* 相线采样在50%零矢量下的共模偏移：主线固件实测U/V各约60/59mA（Issue #26）。
+ * 固定补偿只扣零矢量点，不随占空比变化，避免“补偿量与duty互推”的正反馈。
+ * 诊断构建不补偿，继续暴露原始偏移；保护判据始终读raw_current计数。 */
+#define BOARD_CURRENT_CM_OFFSET_A 0.0615f
 #ifndef BOARD_SCAN_DIRECTION
 #define BOARD_SCAN_DIRECTION 1 /**< 编译期方向，反向构建显式设-1；串口不可改变。 */
 #endif

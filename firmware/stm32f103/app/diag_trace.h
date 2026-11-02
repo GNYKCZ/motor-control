@@ -14,8 +14,9 @@ extern "C" {
 
 #define DIAG_TRACE_FORMAT_VERSION 2u     /**< 帧内格式版本；布局变化必须递增。 */
 #define DIAG_TRACE_PRE_SLOTS 16u         /**< 动作前环形样本，动作建立时冻结，不再覆盖。 */
-#define DIAG_TRACE_BODY_SLOTS 48u        /**< 启动/动作/首次故障/停机后恢复的线性样本。 */
-#define DIAG_TRACE_CONFIG_SLOTS 4u       /**< 空闲、零矢量开门、50%生效、首次停机各一次。 */
+#define DIAG_TRACE_BODY_SLOTS 112u       /**< 启动/动作/首次故障/停机后恢复的线性样本；
+                                          * 四点标定动作约84ms加启动与8条恢复，48条会溢出。 */
+#define DIAG_TRACE_CONFIG_SLOTS 4u       /**< 空闲、启动开门、第一点0%生效、首次停机各一次。 */
 #define DIAG_TRACE_RECOVERY_SAMPLES 8u   /**< 停机后恢复窗口，有限；缺失即报不完整。 */
 #define DIAG_TRACE_RECOVERY_WAIT_US 12000u/**< 8条1kHz恢复样本加余量的等待上限；超时如实报不完整。 */
 #define DIAG_TRACE_MAX_FRAME 168u        /**< 导出单帧上限，含CRC4与CRLF。 */
@@ -30,8 +31,8 @@ extern "C" {
 /** 阶段编码；用于把配置快照和样本时间对齐。 */
 typedef enum {
     DIAG_STAGE_IDLE = 0u,    /**< 初始化完成、尚无输出。 */
-    DIAG_STAGE_ZERO = 1u,    /**< 零矢量UEV刚打开MOE，本UEV有效比较值为0。 */
-    DIAG_STAGE_FIFTY = 2u,   /**< 下一UEV把三路900装入，才开始50%零矢量。 */
+    DIAG_STAGE_ZERO = 1u,    /**< 启动零矢量UEV刚打开MOE，本UEV有效比较值为0。 */
+    DIAG_STAGE_FIFTY = 2u,   /**< 下一UEV把第一点0%装入，四点标定从该点开始。 */
     DIAG_STAGE_STOPPED = 3u  /**< 首次停机后，MOE已清。 */
 } diag_stage_t;
 
