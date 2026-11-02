@@ -31,6 +31,7 @@ def main():
     project = json.loads((firmware / "project_sources.json").read_text(encoding="utf-8"))
     shared_files = {root / "control_core" / (name + suffix)
                     for name in ("sensor_input", "feedback", "foc_math", "current_control") for suffix in (".c", ".h")}
+    shared_files.add(root / "control_core/ref_shadow.h")
     for relative in project["sources"] + project["includes"] + [project["startup"], project["scatter"]]:
         path = (firmware / relative).resolve()
         require((path.is_relative_to(firmware) or path in shared_files or path == root / "control_core")
@@ -133,6 +134,7 @@ def main():
                   "tests/m1/test_zero_offset_report.py", "tests/m1/test_calibration_timing.py")]
     own_paths += [root / name for name in ("docs/commutation_scan_design.md", "tools/commutation_report.py", "tests/m1/test_commutation_report.py")]
     own_paths += [root / name for name in ("docs/electrical_zero_alignment_design.md", "tools/alignment_report.py", "tests/m1/test_alignment_report.py", "tests/m1/test_single_u_phase.py")]
+    own_paths.append(root / "tests/control_core/test_ref_shadow.c")
     for path in set(own_paths):
         content = path.read_bytes().decode("utf-8", errors="strict")
         require(content.endswith("\n"), "missing newline: " + str(path.relative_to(root)))
