@@ -66,9 +66,27 @@ def main():
                 header_paths.add(path)
         print(f"PASS actual compiler dependency records: {len(header_paths)} source/header paths")
         linked_map = (root / "build/m1/m1_sampling.map").read_text(encoding="utf-8")
-        for name in ["SystemClock_Config", "MX_GPIO_Init", "MX_DMA_Init", "MX_ADC1_Init", "MX_ADC2_Init",
+        # 使用已记录目标编译命令的预处理结果判断实际配置，不猜测host宏默认值。
+        main_command = next(command for command in build_evidence["commands"]
+                            if "-c" in command and Path(command[command.index("-c")+1]).name == "main.c")
+        preprocess = []
+        skip = False
+        for index, argument in enumerate(main_command):
+            if skip:
+                skip = False
+                continue
+            if argument in ("-MF", "-o"):
+                skip = True
+                continue
+            if argument in ("-MMD", "-c"):
+                continue
+            preprocess.append(argument)
+        macros = subprocess.check_output(preprocess + ["-dM", "-E"], cwd=firmware, text=True)
+        diagnostic = re.search(r"^#define BOARD_DQ_VECTOR_DIAGNOSTIC 1$", macros, re.M) is not None
+        log_entries = ["current_loop_report_poll", "diag_trace_report_poll"] if diagnostic else ["motor_runtime_read_log", "telemetry_poll_status"]
+        for name in log_entries + ["SystemClock_Config", "MX_GPIO_Init", "MX_DMA_Init", "MX_ADC1_Init", "MX_ADC2_Init",
                      "MX_SPI1_Init", "MX_TIM1_Init", "MX_TIM2_Init", "MX_TIM3_Init", "MX_TIM4_Init", "MX_USART2_UART_Init",
-                     "sensor_offset_add", "feedback_step", "feedback_init_spaced", "motor_runtime_read_log",
+                     "sensor_offset_add", "feedback_step", "feedback_init_spaced",
                      "command_init", "command_poll", "command_receive_byte", "motor_runtime_stop",
                      "board_start_serial_receive", "USART2_IRQHandler", "board_disable_output",
                      "TIM1_BRK_IRQHandler", "TIM1_UP_IRQHandler", "TIM1_CC_IRQHandler", "TIM3_IRQHandler"]:
