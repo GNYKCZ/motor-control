@@ -50,7 +50,7 @@ flowchart TD
  C --> D[静止检查与512点静态零偏候选]
  D --> E[READY: 等待新的PA12按下释放]
  E --> F[一次250ms动作: q参考0→20→0mA]
- F --> G[自然UEV后停止PWM]
+ F --> G[到期或故障：立即撤MOE停止PWM，不等UEV]
  G --> H[main导出P1D0/P1D1及首次故障P1K1]
 ```
 
@@ -61,7 +61,7 @@ Reset不会自动运行电机；按键PA12与Reset是两件事。动作前25ms�
 ```text
 每1ms自然UEV: 统一加载上次预装CCR
   +175us: TIM2启动SSI → SPI DMA完成编码器包
-  +250us: 双ADC注入完成 → runtime原始检查 → 完整包挂起PendSV
+  +250us: 触发双ADC注入采样，约+252us完成 → runtime原始检查 → 完整包挂起PendSV
   PendSV: REF补偿、Clarke/Park、PI、逆变换/SVPWM、三CCR预装
 下一自然UEV: 确认同代次/样本/预期周期，才采纳临时PI积分
 main: 按键、低频feedback、命令和停机导出，可被控制IRQ抢占
