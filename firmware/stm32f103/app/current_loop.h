@@ -1,4 +1,6 @@
-/** 1kHz受限电流环适配：前台独占PI，IRQ只交接完整采样和硬件提交确认。 */
+/** 阅读定位：REF电流环桥接：默认Q20由PendSV独占PI，ADC只交单槽包；共享邮箱/代次/提交用保存恢复PRIMASK的短临界区，数学运算不持锁。main只导出停机记录。历史normal/diag路径由编译宏隔离，不能把其启动benchmark说明套到默认REF。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
+/** 1kHz电流环适配：默认REF由PendSV独占PI；历史模式main计算，ADC交包/UEV确认。 */
 #ifndef APP_CURRENT_LOOP_H
 #define APP_CURRENT_LOOP_H
 #include "sample_frame.h"
@@ -12,9 +14,9 @@ void current_loop_init(void);
 /** 首次DEVICE出口：调用者先撤MOE，临界区内只保存整数；Reset清，abort保留。
  * reason命名和detail单位见docs；seq/time未知时为0。 */
 void current_loop_device_failure(unsigned reason,uint32_t sequence,uint32_t device_us,uint32_t detail);
-/** 启动前无输出的真实数学路径计时通过；不是硬件峰值或WCET认证。 */
+/** 准备资格：默认REF仅检查模型核/候选配置，不执行合成计时；历史normal才检查32次benchmark。 */
 bool current_loop_is_ready(void);
-/** 只读准备计时失败，用于提示准确原因，不解除任何输出资格。 */
+/** 只读历史准备benchmark失败标记；默认REF不运行该测试，不解除任何输出资格。 */
 bool current_loop_timing_failed(void);
 void current_loop_begin(uint32_t generation, sensor_offset_t offset);
 void current_loop_abort(void);

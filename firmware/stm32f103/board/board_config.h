@@ -1,9 +1,11 @@
+/** 阅读定位：编译期实验边界的唯一集中入口：ARM默认REF/Q20、ADC250、一次250ms；host默认保持历史零参考以隔离回归。常量不等于硬件额定或已验证保护，变更物理边界需单独授权。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 本批固定参数：来自板卡连接、STM32 配置和 MT6701 协议；配置值不等于实测值。
  * 输入：编译期常量；输出：board、runtime、测试共用同一约束；不持有动态状态。 */
 #ifndef BOARD_CONFIG_H
 #define BOARD_CONFIG_H
 
-#define BOARD_FIRMWARE_VERSION "02-19-33" /**< 2026-11-02 19:33，Asia/Shanghai；固件变更时更新。 */
+#define BOARD_FIRMWARE_VERSION "03-11-38" /**< 2026-11-03 11:38，Asia/Shanghai；固件变更时更新。 */
 #define BOARD_DEVICE_TIME_HZ 1000000u       /**< 设备时间：每 tick 为 1 us。 */
 #define BOARD_SAMPLING_PROFILE_ID 0x00030001u /**< 20kHz PWM、175us SSI/225us ADC、1kHz原始流；单U400ms配置。 */
 /* 正式ARM默认REF +20mA q指令电流闭环；历史host夹具显式测试旧流程，新夹具用-D启用本路径。 */

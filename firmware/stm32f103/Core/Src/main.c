@@ -1,5 +1,5 @@
 /* USER CODE BEGIN Header */
-/* Firmware version: 02-19-33 | 2026-11-02 19:33 Asia/Shanghai */
+/* Firmware version: 03-11-38 | 2026-11-03 11:38 Asia/Shanghai */
 /**
   ******************************************************************************
   * @file           : main.c
@@ -139,6 +139,7 @@ int main(void)
   MX_TIM4_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
+  /* 默认Q20：初始化只准备；512点静态采零通过才提示READY，新PA12手势才运行250ms。 */
   /* 生成 init 只配置设备；board 完成校准和事件起动，仍无 PWM 使能。 */
   bool ready = board_initialize_devices();
   if (!ready) { motor_runtime_finish_boot(false); Error_Handler(); }
@@ -162,6 +163,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* main维护按键/低频反馈/串口；默认REF的PI在PendSV，不在这个循环里。 */
     uint32_t now_us = board_get_time_us();
     motor_runtime_check_deadline(now_us);
     motor_runtime_poll_button((GPIOA->IDR & GPIO_PIN_12)==0u, now_us);

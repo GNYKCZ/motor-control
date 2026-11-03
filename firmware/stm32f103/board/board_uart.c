@@ -1,3 +1,5 @@
+/** 阅读定位：USART2硬件所有者：IRQ收发字节及错误处理，不做浮点或文本格式化；与command的短临界区/缓冲借用配合。115200 8N1，ASCII行/CRC协议由上层定义，不等同UART硬件校验。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** USART2唯一寄存器入口：每次IRQ最多处理1个RX和1个TX事件，不等待或格式化。
  * 拆出小型硬件适配，使主机可用同一ISR验证SR/DR错误与TX借用交错。 */
 #include "board_io.h"

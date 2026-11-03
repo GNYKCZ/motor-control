@@ -1,3 +1,5 @@
+/** 阅读定位：生命周期所有者：BOOT→DISABLED/READY→STARTING→ACTIVE，故障锁存为FAULT。新PA12手势才允许一次动作，Reset/串口本身不启动；STOP撤销代次、禁止PWM。ADC/IRQ与main间状态均通过短临界区交接，估算器计算在main锁外。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 运行状态所有者。前台与 ADC/故障 IRQ 共享下列静态状态，统一以短临界区互斥。
  * 生产仅固定本地按键profile；串口无使能入口。合成profile仅在host构建，不进入目标映像。 */
 #include "motor_runtime.h"
@@ -248,6 +250,7 @@ void motor_runtime_finish_boot(bool devices_are_ready)
     board_leave_critical(previous_mask);
 }
 
+/** STOP可由main或IRQ触发：撤MOE、撤销输出代次/待提交/硬期限，保留故障与本次记录；不能用旧计算结果重开。 */
 void motor_runtime_stop(void)
 {
     uint32_t mask=board_enter_critical();
@@ -531,6 +534,7 @@ uint16_t motor_runtime_calibration_duty(uint32_t elapsed_us)
 #endif
 }
 
+/** ADC上下文：先重新验证帧/时序/序号，再维护静止窗与零偏候选、执行原始保护，最后才交接有效控制包；浮点反馈估算另在main。 */
 void motor_runtime_handle_sample(const motor_sample_t *sample)
 {
     uint32_t previous_mask = board_enter_critical();
@@ -857,6 +861,7 @@ bool motor_runtime_zero_is_ready(void)
     board_leave_critical(mask); return ready;
 }
 
+/** 前台读取PA12电平并去抖，按下与释放构成新手势；只有输入/采零/配置资格齐备才请求一次动作，不把持续按住或Reset当重复启动。 */
 void motor_runtime_poll_button(bool pressed, uint32_t now_us)
 {
     uint32_t mask=board_enter_critical();
@@ -903,6 +908,7 @@ bool motor_runtime_output_is_busy(void)
     board_leave_critical(mask); return busy;
 }
 
+/** 仅在允许的静止无输出状态重开512点候选统计；已有带流数据不能混进静态零偏，采零失败不等于正式传感器校准失败。 */
 bool motor_runtime_restart_zero(void)
 {
     uint32_t mask=board_enter_critical();

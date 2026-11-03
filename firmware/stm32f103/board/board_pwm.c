@@ -1,3 +1,5 @@
+/** 阅读定位：PWM唯一所有者：写CCR只是预装，下一自然UEV才统一生效。REF提交绑定采样所在周期，加载确认绑定下一UEV；跨UEV三相写入、未知生效值或代次失配均拒绝。MOE清零只停止调制，不保证固定高EN功率桥高阻。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 唯一PWM/引脚门控所有者；生成配置负责初始化，运行期无UG、无UDIS、无逐相HAL启动。
  * 所有事务有界，保存/恢复PRIMASK。MOE0只停止调制，不代表固定高EN的功率桥高阻。 */
 #include "board_io.h"
@@ -247,6 +249,7 @@ bool board_update_scan_point(board_pwm_ticks_t ticks, uint32_t generation, unsig
     return true;
 }
 
+/** 自然UEV硬件已完成加载后进入。pending_phase区分启动零值、启动900、控制更新和历史扫描；REF确认预期下一UEV并调用current_loop_applied，失败撤MOE后记录P1K。 */
 void TIM1_UP_IRQHandler(void)
 {
     uint32_t mask=board_enter_critical();
@@ -493,6 +496,7 @@ bool board_ref_current_ticks(uint32_t id,board_pwm_ticks_t *ticks)
     (void)id;(void)ticks;return false;
 #endif
 }
+/** PendSV持锁调用。先查代次/完整样本和源UEV身份，再写三相预装；写后只检查真实UIF/配置/MOE。这里成功仅表示等待加载，绝不提前提交PI状态。 */
 bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t sequence,uint32_t sample_us)
 {
     uint32_t event=0u;uint32_t began=board_get_time_us_locked();

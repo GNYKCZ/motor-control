@@ -1,3 +1,5 @@
+/** 阅读定位：采样数值入口：整数ADC count统计512点静态零偏候选，再以名义增益换算A和机械rad。零偏候选不等于绝对电流标定；对象由调用者拥有，本模块不读硬件、不启动电机。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 按M2c手算公式独立实现；没有复制参考ADC USER CODE或硬件轮询。 */
 #include "sensor_input.h"
 #include <float.h>

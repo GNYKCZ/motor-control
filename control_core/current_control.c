@@ -1,3 +1,5 @@
+/** 阅读定位：电流控制纯算法：输入A、V、rad、s和调用者独占积分，输出dq测量、受限电压与UVW占空比。通用double入口作为数值对照；bounded与phase14共用校验和PI/SVPWM公式，phase14用Flash三角表。成功才同时提交状态与输出；不负责外设或使能。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 位置式PI与最终联合限幅反馈；按M2b契约独立实现，不复制例程PID/USER CODE。
  * 除调用者的两个积分外无持久状态；M2a直接复用，无第二套变换/调制算法。 */
 #include "current_control.h"
@@ -164,6 +166,7 @@ static bool cc_bounded_valid(current_control_state_t *state,current_control_conf
         || !cc_in_range(state->integral_d_V,-2.0f,2.0f) || !cc_in_range(state->integral_q_V,-2.0f,2.0f)) { return false; }
     return true;
 }
+/** 共享单精度方程：测量投影→参考裁剪→比例+旧积分→dq联合圆限幅→三相中点注入→积分更新。积分含最终限幅电压的跟踪反馈，临时next全部合法才发布；板层仍需等UEV才采纳。 */
 static bool cc_bounded_step(current_control_state_t *state,current_control_config_t c,
     current_control_input_t x,current_control_output_t *output,float sn,float cs)
 {

@@ -21,6 +21,7 @@
 #include "spi.h"
 
 /* USER CODE BEGIN 0 */
+/* SPI1产生SSI时钟并由DMA接收编码器三字节，TIM2每帧触发，不是连续采集。 */
 
 /* USER CODE END 0 */
 

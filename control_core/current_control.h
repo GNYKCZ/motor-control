@@ -1,3 +1,5 @@
+/** 阅读定位：电流控制纯算法：输入A、V、rad、s和调用者独占积分，输出dq测量、受限电压与UVW占空比。通用double入口作为数值对照；bounded与phase14共用校验和PI/SVPWM公式，phase14用Flash三角表。成功才同时提交状态与输出；不负责外设或使能。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 主机可验证的双轴电流PI：显式A/V/rad/s，无设备或使能能力。
  * 每个调用者独占一份积分状态；参数/样本按值传入，不保留输入/输出指针。 */
 #ifndef CURRENT_CONTROL_H

@@ -1,3 +1,5 @@
+/** 阅读定位：串口命令与自动准备提示：RX IRQ只累积和校验固定CRC帧，STOP先撤输出；main消费命令并借用静态TX缓冲至UART完成。STATUS/采零/读取不赋予运动资格；默认运动只由READY后的新PA12手势触发。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 固定P1C1 23B / P1R2 95B / P1Z1 138B / P1V1 221B；无printf、浮点或动态分配。
  * RX状态仅在UART IRQ/短临界区修改；TX缓冲只由前台修改，TC前保持借用。 */
 #include "command.h"
@@ -116,6 +118,7 @@ static bool hex_value(uint8_t byte, uint8_t *value)
     return false;
 }
 
+/** UART IRQ逐字节收固定ASCII帧并校CRC；完整合法STOP先停，其他请求留main处理，不在IRQ格式化。 */
 void command_receive_byte(uint8_t byte, uint32_t now_us)
 {
     static const char prefix[]="P1C1,";
@@ -386,6 +389,7 @@ static bool local_flow_notice(void)
     return true;
 }
 
+/** main单步状态机：消费已校验命令或自动准备流程、维护提示和TX借用。等待静止→采零→READY→一次PA12动作；ACK/READY只报告状态，不使能。 */
 bool command_poll(uint32_t now_us)
 {
     local_flow_poll(now_us);

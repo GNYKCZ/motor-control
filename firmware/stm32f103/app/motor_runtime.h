@@ -1,3 +1,5 @@
+/** 阅读定位：生命周期所有者：BOOT→DISABLED/READY→STARTING→ACTIVE，故障锁存为FAULT。新PA12手势才允许一次动作，Reset/串口本身不启动；STOP撤销代次、禁止PWM。ADC/IRQ与main间状态均通过短临界区交接，估算器计算在main锁外。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 运行管理：唯一拥有生命周期/快照的模块；生产仅由本地新按键手势可进入一次受限动作。
  * 输入来自 board 完成包，输出为一致状态；初始化在前台，采样在 ADC IRQ，快照在前台。
  * 所有共享状态修改/读取均保存恢复 PRIMASK；profile只读，不保留串口指针，无自动对齐。 */

@@ -21,6 +21,7 @@
 #include "adc.h"
 
 /* USER CODE BEGIN 0 */
+/* 配置双ADC注入采样；DMA用于SSI而非当前双ADC注入完成链。IRQ必须两路JEOC齐全才交包。 */
 
 /* USER CODE END 0 */
 

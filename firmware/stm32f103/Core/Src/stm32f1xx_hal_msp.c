@@ -56,6 +56,7 @@
 /* USER CODE END ExternalFunctions */
 
 /* USER CODE BEGIN 0 */
+/* 底层时钟/引脚初始化钩子；业务状态不在此维护。 */
 
 /* USER CODE END 0 */
 /**

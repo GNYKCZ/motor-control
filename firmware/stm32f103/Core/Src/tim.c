@@ -21,6 +21,7 @@
 #include "tim.h"
 
 /* USER CODE BEGIN 0 */
+/* TIM1中心对齐PWM20kHz与1ms自然更新；TIM2安排SSI/ADC相位；TIM3硬截止；TIM4为1MHz设备时钟。TIM1的PSC与设备1MHz计时器不是同一配置。 */
 #include "board_io.h"
 
 /* USER CODE END 0 */

@@ -1,3 +1,5 @@
+/** 阅读定位：采样与调度适配：TIM2触发SSI、DMA发布编码器完整包、双ADC JEOC发布采样。默认REF由ADC挂起PendSV(priority2)，可抢占main；ADC/Break/硬deadline(priority0)及DMA/UEV(priority1)可抢占控制。1MHz设备时间用于帧和周期身份。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 板级入口：使用生成的外设配置，拥有 DMA 私有缓冲和串口发送状态，runtime 不直接操作设备。
  * 主函数负责初始化/前台串口；中断负责完成帧发布。固定本地按键profile，串口命令不能使能PWM。 */
 #ifndef BOARD_IO_H

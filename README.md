@@ -1,27 +1,19 @@
 # Motor Control
 
-基于 STM32 的电机控制与 FOC 学习工程，用于逐步实现、验证和记录电机驱动、编码器读取及电流、速度、位置控制。
+当前是STM32F103单电机FOC学习实验：REF动态补偿接入+20mA q电流反馈，READY后PA12一次250ms，不是速度/位置伺服。用户已提供02-19-33的250点ACTION_DONE/f0日志；这是有限工况名义反馈观察，尚非绝对电流/电零位或硬件安全验收。
 
-## 工程范围
+从[代码阅读指南](docs/code_reading_guide.md)看文件职责、调用链、IRQ时间轴、数学单位及当前实测边界。日常使用[Keil工程](firmware/stm32f103/MDK-ARM/m1_sampling.uvprojx)Rebuild，再用DAP下载；本次03-11-38仅注释/说明和版本字符串更新，尚未单独板测。
 
-工程、源码、测试及学习笔记都放在本仓库目录内。[STM32F103 M1](firmware/stm32f103/README.md)历史基线只采样。
-历史[首次按键受限动作](docs/first_local_output_test20.md)加入每次启动一次的本地按键profile；串口ARM/PULSE仍拒绝、Reset不自动激励。
-用户已接受首次受控激励、轻微机械响应及位移保护撤销的阶段结果；停止调制不代表功率桥高阻。
-当前推进[电流与换相标定](docs/current_angle_calibration.md)：先调整采样相位并读出完整零偏候选，
-当前已按用户批准的每方向最多1.42秒实现[七点换相扫描](docs/commutation_scan_design.md)，
-M3B3每5秒一次，扫描实际运行另行确认，整个标定工作包尚未完成。
-软件构建/测试与板端验证分别记录；M2c固件已烧录并取得有限板端采样观察，尚无可运行的关节仿真模型。
+当前默认关闭M3B3周期刷屏。Reset自动准备采零但不启动电机；READY后新PA12手势才触发一次动作，串口保留状态/STOP和CRC数据。停止PWM不保证固定高EN功率桥高阻。
 
-M2a 新增 [纯 FOC 数学模块与来源/验收契约](docs/m2a_foc_contract.md)：只在主机测试中验证
-电流坐标变换、联合电压限幅及SVPWM占空比，不接入M1固件，也不使能PWM或闭环。
+## 历史分期材料
 
-M2b 新增 [双轴电流PI软件契约](docs/m2b_current_control_contract.md)：直接复用M2a，
-验证最终联合电压限幅反馈、显式积分状态及失败不提交；当前只在主机运行，尚未接入板端电流闭环。
+以下记录保留各阶段当时的边界，不能当作当前默认行为：
 
-M2c 增加 [零偏候选与名义测量](docs/m2c_sensor_contract.md)：完整帧整数统计、
-前台名义电流/机械角、版本化串口记录和[单独的仅采样现场步骤](docs/m2c_sampling_check.md)。
-512帧只形成候选，校准通过标志恒false；仍永久禁止PWM。2026-10-27已取得用户提供的一条
-双电源正常状态及USB-only故障片段，供电/接线和证据限制见[板端记录](docs/m3b_feedback_integration.md#已有板端证据与本批限制)。
+- [M1仅采样基线](firmware/stm32f103/README.md)、[首次按键动作](docs/first_local_output_test20.md)。
+- [FOC数学M2a](docs/m2a_foc_contract.md)、[PI数学M2b](docs/m2b_current_control_contract.md)、[零偏M2c](docs/m2c_sensor_contract.md)。当时尚未接板端的结论已被后续集成取代。
+- [反馈历史观察](docs/m3b_feedback_integration.md)、[换相标定](docs/current_angle_calibration.md)、[七点扫描设计](docs/commutation_scan_design.md)。当前不是默认七点扫描。
+- [当前电流环实现与历史演进](docs/dq_current_loop.md)。
 
 同级的 `../资料/` 是本地参考资料目录，不属于本仓库，不上传 GitHub。需要借鉴套件源码时，按具体学习任务引入必要文件，保留原作者说明，并核对相关许可。
 

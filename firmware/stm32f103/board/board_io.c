@@ -1,3 +1,5 @@
+/** 阅读定位：采样与调度适配：TIM2触发SSI、DMA发布编码器完整包、双ADC JEOC发布采样。默认REF由ADC挂起PendSV(priority2)，可抢占main；ADC/Break/硬deadline(priority0)及DMA/UEV(priority1)可抢占控制。1MHz设备时间用于帧和周期身份。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** STM32F103C8 板级适配：使用生成的外设句柄，拥有 DMA 缓冲、设备时间和 UART 借用状态。
  * 完成事件进入 runtime；SPI 接收缓冲永不直接向前台公开，前台只读 runtime 快照。
  * GPIO/PWM门控由board_pwm唯一拥有；本地按键受限profile，无法控制驱动 EN/nSLEEP。 */

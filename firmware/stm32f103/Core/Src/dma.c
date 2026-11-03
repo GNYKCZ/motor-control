@@ -22,6 +22,7 @@
 #include "dma.h"
 
 /* USER CODE BEGIN 0 */
+/* 配置SPI1 RX DMA完成中断(priority1)，只搬运编码器SSI字节，不连续重写ADC控制数据。 */
 
 /* USER CODE END 0 */
 

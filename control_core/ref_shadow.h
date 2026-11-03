@@ -1,3 +1,5 @@
+/** 阅读定位：动态REF模型：准备阶段用double/exp构造核，实时按ADC对应已生效UVW计算UV等效偏移(A)。名称保留shadow历史：当前REF模式实际从测量中扣除，固定61.5mA扣除已删除。10nF/12V等仍是名义参数，原始ADC保护独立。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** REF节点相对静态000平衡的电压增量。预计算中心对齐载波区间，
  * 输出仅含REF贡献。所有时间以us计，电阻以ohm计，C以F计。 */
 #ifndef REF_SHADOW_H
@@ -45,6 +47,7 @@ static inline double ref_from_zero(double duty,double drive,double time,double t
 
 /* 当前支持0.625us孔径完全落在本周期的所选相位；250us取下一周期起点。
  * W占空比只作接口值域检查，硬件没有第三条REF输入路径。 */
+/** 准备阶段解析RC区间响应与采样孔径平均，输入UVW计数/相位us和电路参数，输出无状态核。double/exp不进入1kHz动作循环。 */
 static inline bool ref_shadow_prepare(ref_shadow_kernel_t *k,ref_shadow_parameters_t p,
     uint16_t u,uint16_t v,uint16_t w,unsigned phase)
 {
@@ -99,6 +102,7 @@ static inline bool ref_shadow_observe(float u,float v,unsigned raw,unsigned zero
 }
 
 /* 由已经生效的三路CCR与本次ADC孔径选定kernel，每1ms只需乘加。 */
+/** 实时一步：旧REF状态预测到ADC孔径并换成UV偏移，再推进到本1ms区间末端。调用者负责连续周期和实际CCR身份；缺历史不能假装零状态继续。 */
 static inline void ref_shadow_step(const ref_shadow_kernel_t *k,float *state,float *u_A,float *v_A)
 {
     float at_aperture=k->aperture_gain * (*state)+k->aperture_bias;

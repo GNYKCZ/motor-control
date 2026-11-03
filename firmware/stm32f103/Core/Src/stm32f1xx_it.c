@@ -1,3 +1,4 @@
+/** 阅读定位：这里只路由内核异常和SysTick；PendSV及ADC/DMA实现在board_io，PWM/硬截止在board_pwm。异常禁止PWM后停留，不自动恢复。 */
 /** Cortex 中断路由：SysTick 维护 HAL 毫秒计数；不可恢复异常禁止 PWM 后停留。
  * 外设 IRQ 实现在 board_io.c，以保持设备状态只有一个所有者。 */
 #include "main.h"

@@ -1,3 +1,5 @@
+/** 阅读定位：REF电流环桥接：默认Q20由PendSV独占PI，ADC只交单槽包；共享邮箱/代次/提交用保存恢复PRIMASK的短临界区，数学运算不持锁。main只导出停机记录。历史normal/diag路径由编译宏隔离，不能把其启动benchmark说明套到默认REF。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 当前闭环实验仅使用明确候选p7/d+1/z，非已验证标定；无速度/位置闭环。 */
 #include "current_loop.h"
 #include "current_control.h"
@@ -77,6 +79,7 @@ static int16_t milli(float value) {
 #endif
 }
 
+/** 准备阶段预计算848..952每相贡献核，实时不跑exp；Reset清记录/状态，不使能。 */
 void current_loop_init(void)
 {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
@@ -120,6 +123,7 @@ bool current_loop_is_ready(void) {
     return prepared && calibration.source_sampling_profile==BOARD_SAMPLING_PROFILE_ID && calibration.pole_pairs==7u
         && calibration.direction==1 && calibration.zero_count==7453u;
 }
+/** 新动作复制静态零偏、清PI/REF动态初态；必须以本代次的首次900加载UEV为起点。 */
 void current_loop_begin(uint32_t next_generation,sensor_offset_t next_offset)
 {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
@@ -158,6 +162,7 @@ void current_loop_capture_trip(unsigned reason,const motor_sample_t *sample,int3
     board_leave_critical(mask);
 }
 
+/** ADC持锁调用：保存完整样本与实际生效CCR；有未消费包或未确认提交则拒绝覆盖。 */
 void current_loop_queue(const motor_sample_t *sample)
 {
     if (!generation) { return; }
@@ -174,6 +179,7 @@ void current_loop_queue(const motor_sample_t *sample)
 #endif
 }
 
+/** 默认只由PendSV调用：锁内取包，锁外REF补偿/PI，再短锁检查代次并提交预装。记录cost只观测，不作为REF人工预算门禁。 */
 void current_loop_poll(void)
 {
 #if !BOARD_DQ_VECTOR_DIAGNOSTIC && !BOARD_REF_CURRENT_LOOP
@@ -283,7 +289,7 @@ void current_loop_poll(void)
     /* 闭环构建：dq绝对值只作硬件保护(1.2A≈80%额定)，不再是80mA实验诊断线；
      * 跟踪误差40mA保留，只在100ms后判，避免过渡期误触发。
      * 诊断构建跳过：已知共模测量偏移使max(|id|,|iq|)>=87mA必然越线(#26)，
-     * id/iq仍逐点记录，原始U/V 128count由motor_runtime继续守真实过流。 */
+     * id/iq仍逐点记录，原始ADC门限由motor_runtime按构建模式独立检查（默认REF沿用1500count含推算W，未作硬件安全认证）。 */
     if (fabsf(result.measured.current_d_A)>1.2f || fabsf(result.measured.current_q_A)>1.2f
         || (elapsed>100000u && fabsf(result.measured.current_q_A-input.reference_q_A)>0.04f)) {
         unsigned why=fabsf(result.measured.current_d_A)>0.08f ? 7u : (fabsf(result.measured.current_q_A)>0.08f ? 8u : 9u);
@@ -352,6 +358,7 @@ void current_loop_poll(void)
 #endif
 }
 
+/** 板层在预期自然UEV确认后持锁调用：此时才采纳临时积分和记录；提前写CCR不等于控制已生效。 */
 bool current_loop_applied(uint32_t mine,uint32_t sequence,uint32_t event_us)
 {
     if (!generation || generation!=mine || !inflight || sequence!=requested_sequence || used>=TRACE_COUNT
@@ -379,6 +386,7 @@ static void word(uint32_t value)
     for (unsigned j=0u;j<8u;++j) { line[line_length++]=hex[(value>>(28u-4u*j))&15u]; }
     line[line_length++]=',';
 }
+/** main停机后调用：每轮只发一帧，优先首次P1K原因，再P1D头/点；格式化不进控制IRQ。 */
 bool current_loop_report_poll(void)
 {
     if (motor_runtime_output_is_busy() || board_serial_is_busy()) { return false; }

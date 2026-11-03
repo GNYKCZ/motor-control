@@ -22,6 +22,7 @@
 #include "gpio.h"
 
 /* USER CODE BEGIN 0 */
+/* 配置PA12按键及驱动故障/三相复用等引脚；Reset不同于PA12，固定高EN不由软件关断。 */
 
 /* USER CODE END 0 */
 

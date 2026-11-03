@@ -21,6 +21,7 @@
 #include "usart.h"
 
 /* USER CODE BEGIN 0 */
+/* USART2 115200用于VOFA ASCII/CRC，IRQ priority3低于REF控制；协议在command，不在此初始化函数。 */
 
 /* USER CODE END 0 */
 

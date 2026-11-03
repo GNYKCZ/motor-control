@@ -1,3 +1,5 @@
+/** 阅读定位：机械反馈估算：编码器14bit单圈计数按连续帧展开，以真实us时间差求机械速度。状态由调用者独占；板端低频main调用，不是速度闭环，也不生成PWM。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 #ifndef CONTROL_CORE_FEEDBACK_H
 #define CONTROL_CORE_FEEDBACK_H
 

@@ -1,3 +1,5 @@
+/** 阅读定位：串口命令与自动准备提示：RX IRQ只累积和校验固定CRC帧，STOP先撤输出；main消费命令并借用静态TX缓冲至UART完成。STATUS/采零/读取不赋予运动资格；默认运动只由READY后的新PA12手势触发。
+ * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** P1a-1无输出命令：IRQ逐字节校验，STOP先禁用再排回执；不提供使能入口。 */
 #ifndef COMMAND_H
 #define COMMAND_H
