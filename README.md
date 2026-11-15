@@ -1,5 +1,7 @@
 # Motor Control
 
+[工程交接](docs/HANDOFF.md)记录当前基线、验证证据和下一步实验。
+
 当前是STM32F103单电机FOC学习实验：REF动态补偿接入+20mA q电流反馈，READY后PA12一次250ms，不是速度/位置伺服。用户已提供02-19-33的250点ACTION_DONE/f0日志；这是有限工况名义反馈观察，尚非绝对电流/电零位或硬件安全验收。
 
 从[代码阅读指南](docs/code_reading_guide.md)看文件职责、调用链、IRQ时间轴、数学单位及当前实测边界。日常使用[Keil工程](firmware/stm32f103/MDK-ARM/m1_sampling.uvprojx)Rebuild，再用DAP下载；本次03-11-38仅注释/说明和版本字符串更新，尚未单独板测。

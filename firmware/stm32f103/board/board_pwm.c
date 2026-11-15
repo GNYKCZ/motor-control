@@ -33,7 +33,16 @@ static board_pwm_ticks_t ref_loaded,ref_pending;
 static bool ref_loaded_valid;
 static uint32_t ref_loaded_event,ref_expected_event;
 #endif
-static unsigned pending_phase; /**< 0无请求，1等零值UEV，4等单U励磁UEV，6等标定点写入UEV；旧模式2等共同低窗、3等点提交。 */
+typedef enum {
+    PWM_IDLE = 0,
+    PWM_WAIT_ZERO_UPDATE = 1,
+    PWM_WAIT_LOW_WINDOW = 2,
+    PWM_WAIT_SCAN_UPDATE = 3,
+    PWM_WAIT_START_UPDATE = 4,
+    PWM_WAIT_CONTROL_UPDATE = 5,
+    PWM_WAIT_CAL_WRITE = 6,
+} pwm_phase_t;
+static pwm_phase_t pending_phase;
 static bool deadline_clock_ready;
 static bool output_was_enabled; /**< 本代次是否真正开过MOE；Break会由硬件清位，不能用实时MOE判断停机阶段。 */
 static bool stop_snapshot_needed; /**< 启动已发起但尚未通过校验：失败时也要留下停机配置快照。 */
@@ -74,12 +83,12 @@ bool board_set_cal_duty(uint16_t duty, uint32_t generation, unsigned point)
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     uint32_t mask=board_enter_critical();
     bool accepted=cal_duty_is_allowed(duty) && point<BOARD_DQ_CAL_POINTS
-        && pending_phase==0u && generation==pending_generation
+        && pending_phase==PWM_IDLE && generation==pending_generation
         && board_output_is_ready() && (TIM1->BDTR & TIM_BDTR_MOE)!=0u;
     if (accepted) {
         /* 只登记请求；三个CCR必须在下一次UEV之后的同一安全窗口内写入，见TIM1_UP_IRQHandler。 */
         pending_cal_duty=duty; pending_cal_point=point;
-        pending_phase=6u; TIM1->DIER |= TIM_DIER_UIE;
+        pending_phase=PWM_WAIT_CAL_WRITE; TIM1->DIER |= TIM_DIER_UIE;
     }
     board_leave_critical(mask);
     return accepted;
@@ -126,7 +135,7 @@ void board_disable_output(void)
     uint32_t mask=board_enter_critical();
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_TIM1_CLK_ENABLE();
-    bool had_request=pending_phase!=0u || (TIM1->BDTR & TIM_BDTR_MOE)!=0u;
+    bool had_request=pending_phase!=PWM_IDLE || (TIM1->BDTR & TIM_BDTR_MOE)!=0u;
     bool was_outputting=output_was_enabled; /* Break已由硬件清MOE，只有软件标志能证明曾输出。 */
     bool was_starting=stop_snapshot_needed; /* 启动已发起但在校验阶段被拒：同样要留快照。 */
     output_was_enabled=false;
@@ -140,7 +149,7 @@ void board_disable_output(void)
 #endif
     if (had_request && deadline_clock_ready) { motor_runtime_record_gate(false,board_get_time_us()); }
     uint32_t stopped_generation=pending_generation;
-    pending_phase=0u;
+    pending_phase=PWM_IDLE;
     TIM1->DIER &= ~(TIM_DIER_UIE | TIM_DIER_CC4IE);
     /* CCxE仍保持idle低，先接管GPIO再关通道，避免AF无驱动窗口。 */
     GPIOA->BRR=GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10;
@@ -220,7 +229,7 @@ bool board_prepare_pulse(board_pwm_ticks_t ticks, uint32_t generation)
     pending_generation=generation;
     /* 写入间自然UEV可出现：MOE0。清旧UIF后只认下一次UEV，确保全部预装值已转移。 */
     TIM1->SR=~TIM_SR_UIF;
-    pending_phase=1u;
+    pending_phase=PWM_WAIT_ZERO_UPDATE;
     GPIOA->CRH=(GPIOA->CRH & ~0xfffu) | 0xaaau; /* 三路2MHz AF；此刻idle低。 */
     TIM1->DIER |= TIM_DIER_UIE;
     return true;
@@ -232,7 +241,7 @@ bool board_update_scan_point(board_pwm_ticks_t ticks, uint32_t generation, unsig
     /* 调用者已持runtime锁。影子寄存器不同步写不是原子提交：检测写间UEV，不能洗掉标志。 */
     uint32_t high=(ticks.u==60u)+(ticks.v==60u)+(ticks.w==60u);
     if ((BOARD_ALIGNMENT_MODE && (step!=1u || ticks.u!=60u || ticks.v!=0u || ticks.w!=0u))
-        || step==0u || step>=BOARD_SEQUENCE_POINTS || pending_phase!=0u || generation!=pending_generation
+        || step==0u || step>=BOARD_SEQUENCE_POINTS || pending_phase!=PWM_IDLE || generation!=pending_generation
         || (ticks.u!=0u && ticks.u!=60u) || (ticks.v!=0u && ticks.v!=60u)
         || (ticks.w!=0u && ticks.w!=60u) || high==0u || high==3u
         || !board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)
@@ -244,7 +253,7 @@ bool board_update_scan_point(board_pwm_ticks_t ticks, uint32_t generation, unsig
         || board_get_time_us()-began>=50u || !board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)) {
         board_disable_output(); return false;
     }
-    pending_scan_step=step; pending_phase=3u;
+    pending_scan_step=step; pending_phase=PWM_WAIT_SCAN_UPDATE;
     TIM1->DIER |= TIM_DIER_UIE;
     return true;
 }
@@ -261,7 +270,7 @@ void TIM1_UP_IRQHandler(void)
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
         if(shadow_waiting){shadow_loaded=shadow_preloaded;shadow_waiting=false;}
 #endif
-        if (pending_phase==5u) {
+        if (pending_phase==PWM_WAIT_CONTROL_UPDATE) {
 #if BOARD_REF_CURRENT_LOOP
             ref_loaded=ref_pending;ref_loaded_valid=true;
 #endif
@@ -282,7 +291,7 @@ void TIM1_UP_IRQHandler(void)
 #if BOARD_REF_CURRENT_LOOP
                 ref_loaded_event=event;
 #endif
-                pending_phase=0u;
+                pending_phase=PWM_IDLE;
             }
         } else
 #endif
@@ -290,7 +299,7 @@ void TIM1_UP_IRQHandler(void)
         /* 四点切换：刚过UEV写三路相同预装，下一UEV统一装入；若写入期间跨了UEV，
          * 三相可能一新一旧，立即停机而不是让短暂电压矢量继续。CNT余量16.7us，
          * 覆盖ADC/定时器中断抢占；真正的跨UEV仍由写后UIF检测兜底。 */
-        if (pending_phase==6u) {
+        if (pending_phase==PWM_WAIT_CAL_WRITE) {
             bool window_ok=pending_cal_point<BOARD_DQ_CAL_POINTS && cal_duty_is_allowed(pending_cal_duty)
                 && board_output_is_ready() && (TIM1->BDTR & TIM_BDTR_MOE)!=0u
                 && motor_runtime_current_is_active(pending_generation) && TIM1->CNT<=1200u;
@@ -303,12 +312,12 @@ void TIM1_UP_IRQHandler(void)
 #endif
                 motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
             } else {
-                pending_phase=0u;shadow_preloaded=pending_cal_duty;shadow_waiting=true;
+                pending_phase=PWM_IDLE;shadow_preloaded=pending_cal_duty;shadow_waiting=true;
                 TIM1->DIER |= TIM_DIER_UIE; /* 仅观察下一自然UEV，输出事务仍用原代次。 */
             }
         } else
 #endif
-        if (pending_phase==1u || pending_phase==4u) {
+        if (pending_phase==PWM_WAIT_ZERO_UPDATE || pending_phase==PWM_WAIT_START_UPDATE) {
             uint32_t event_us=0u;
             if (!board_get_update_time_us(&event_us) || !board_output_is_ready()
                 || !motor_runtime_start_is_valid_at(pending_generation,board_get_time_us_locked())) {
@@ -316,7 +325,7 @@ void TIM1_UP_IRQHandler(void)
                 board_disable_output();current_loop_device_failure(41u,0u,0u,0u);
 #endif
                 motor_runtime_latch_fault((motor_fault_t)(MOTOR_FAULT_DEVICE|MOTOR_FAULT_START_TIME));
-            } else if (pending_phase==1u) {
+            } else if (pending_phase==PWM_WAIT_ZERO_UPDATE) {
                 /* 三路有效CCR已由本次UEV统一装入0。此时使能无励磁，再排下次硬件提交。 */
                 TIM1->BDTR |= TIM_BDTR_MOE;
                 output_was_enabled=true;
@@ -342,7 +351,7 @@ void TIM1_UP_IRQHandler(void)
                         board_disable_output();current_loop_device_failure(43u,0u,0u,0u);
 #endif
                         motor_runtime_latch_fault((motor_fault_t)(MOTOR_FAULT_DEVICE|MOTOR_FAULT_START_TIME));
-                    } else { pending_phase=4u; TIM1->DIER |= TIM_DIER_UIE;
+                    } else { pending_phase=PWM_WAIT_START_UPDATE; TIM1->DIER |= TIM_DIER_UIE;
                         record_config(DIAG_STAGE_ZERO,pending_generation,1u); }
                 }
             } else {
@@ -353,7 +362,7 @@ void TIM1_UP_IRQHandler(void)
 #endif
                     motor_runtime_latch_fault((motor_fault_t)(MOTOR_FAULT_DEVICE|MOTOR_FAULT_START_INPUT));
                 } else {
-                    pending_phase=0u;
+                    pending_phase=PWM_IDLE;
                     motor_runtime_record_gate(true,event_us); /* 实际励磁UEV时标，而非迟到IRQ时刻。 */
 #if BOARD_REF_CURRENT_LOOP
                     ref_loaded.u=ref_loaded.v=ref_loaded.w=900u;ref_loaded.margin_ticks=144u;ref_loaded_valid=true;ref_loaded_event=event_us;
@@ -366,14 +375,14 @@ void TIM1_UP_IRQHandler(void)
             }
         }
 #else
-        if (BOARD_SCAN_ENABLED && pending_phase==3u) {
-            pending_phase=0u;
+        if (BOARD_SCAN_ENABLED && pending_phase==PWM_WAIT_SCAN_UPDATE) {
+            pending_phase=PWM_IDLE;
             if (!board_output_is_ready() || !(TIM1->BDTR & TIM_BDTR_MOE)
                 || !motor_runtime_commit_scan_point(pending_generation,pending_scan_step,board_get_time_us())) {
                 motor_runtime_latch_fault(MOTOR_FAULT_CALIBRATION);
             }
-        } else if (pending_phase==1u) {
-            pending_phase=2u;
+        } else if (pending_phase==PWM_WAIT_ZERO_UPDATE) {
+            pending_phase=PWM_WAIT_LOW_WINDOW;
             TIM1->SR=~TIM_SR_CC4IF;
             TIM1->DIER |= TIM_DIER_CC4IE;
         }
@@ -396,8 +405,8 @@ void TIM1_CC_IRQHandler(void)
     if ((TIM1->SR & TIM_SR_CC4IF)!=0u && (TIM1->DIER & TIM_DIER_CC4IE)!=0u) {
         TIM1->SR=~TIM_SR_CC4IF;
         TIM1->DIER &= ~TIM_DIER_CC4IE;
-        if (pending_phase==2u) {
-            pending_phase=0u;
+        if (pending_phase==PWM_WAIT_LOW_WINDOW) {
+            pending_phase=PWM_IDLE;
 #if BOARD_SINGLE_U
             /* 单U不使用CC4软件开门；仅由自然UEV提交，陈旧CC4不能启动。 */
 #if BOARD_DQ_CURRENT_LOOP
@@ -490,7 +499,7 @@ bool board_ref_current_ticks(uint32_t id,board_pwm_ticks_t *ticks)
 {
 #if BOARD_REF_CURRENT_LOOP
     if(!ticks || !ref_loaded_valid || id!=pending_generation || !(TIM1->BDTR & TIM_BDTR_MOE)
-        || (pending_phase==5u && (TIM1->SR & TIM_SR_UIF)))return false;
+        || (pending_phase==PWM_WAIT_CONTROL_UPDATE && (TIM1->SR & TIM_SR_UIF)))return false;
     *ticks=ref_loaded;return true;
 #else
     (void)id;(void)ticks;return false;
@@ -504,7 +513,7 @@ bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t s
      * 三个APB写无等待/调用，真实跨UEV时UIF立即拒绝，不允许部分新旧CCR继续。 */
     /* 逗号赋值只记录首个失败条件；检查顺序和读取次数与原路径一致。 */
     unsigned why=1u;
-    if (pending_phase || (why=2u,generation!=pending_generation) || (why=3u,!board_output_is_ready())
+    if (pending_phase != PWM_IDLE || (why=2u,generation!=pending_generation) || (why=3u,!board_output_is_ready())
         || (why=4u,!(TIM1->BDTR & TIM_BDTR_MOE)) || (why=5u,!motor_runtime_current_sample_matches(generation,sequence,sample_us))
         || (why=6u,!board_get_update_time_us(&event))
 #if BOARD_REF_CURRENT_LOOP
@@ -514,9 +523,9 @@ bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t s
 #else
         || (why=7u,began-event<225u) || (why=8u,began-event>500u) || (why=9u,began-sample_us>450u)
 #endif
-        || (why=10u,ticks.u<848u || ticks.u>952u || ticks.v<848u || ticks.v>952u
-        || ticks.w<848u || ticks.w>952u)) {
-        uint32_t detail=why==6u ? board_update_reject_detail() : (why==1u ? pending_phase : (why==10u ? ((uint32_t)ticks.u<<16)|ticks.v : began-event));
+        || (why=10u,ticks.u<BOARD_DQ_CCR_MIN || ticks.u>BOARD_DQ_CCR_MAX || ticks.v<BOARD_DQ_CCR_MIN || ticks.v>BOARD_DQ_CCR_MAX
+        || ticks.w<BOARD_DQ_CCR_MIN || ticks.w>BOARD_DQ_CCR_MAX)) {
+        uint32_t detail=why==6u ? board_update_reject_detail() : (why==1u ? (uint32_t)pending_phase : (why==10u ? ((uint32_t)ticks.u<<16)|ticks.v : began-event));
         board_disable_output();current_loop_device_failure(why,sequence,began,detail);return false;
     }
 #if !BOARD_REF_CURRENT_LOOP
@@ -535,7 +544,7 @@ bool board_submit_current(board_pwm_ticks_t ticks,uint32_t generation,uint32_t s
 #if BOARD_REF_CURRENT_LOOP
     ref_pending=ticks;ref_expected_event=event+1000u;
 #endif
-    pending_current_sequence=sequence;pending_sample_us=sample_us;pending_phase=5u;TIM1->DIER |= TIM_DIER_UIE;
+    pending_current_sequence=sequence;pending_sample_us=sample_us;pending_phase=PWM_WAIT_CONTROL_UPDATE;TIM1->DIER |= TIM_DIER_UIE;
     return true;
 }
 #endif

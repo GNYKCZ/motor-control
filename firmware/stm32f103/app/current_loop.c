@@ -63,7 +63,7 @@ static shadow_point_t make_shadow(unsigned j,float *history,float u,float v)
 }
 #endif
 #if BOARD_REF_CURRENT_LOOP
-static float ref_ap[105],ref_end[105],ref_gain,ref_ap_gain,live_ref_state;
+static float ref_ap[BOARD_DQ_CCR_COUNT],ref_end[BOARD_DQ_CCR_COUNT],ref_gain,ref_ap_gain,live_ref_state;
 static bool ref_ready,source_valid;
 static board_pwm_ticks_t ref_source;
 typedef struct {uint16_t u,v,w;int16_t bias_u,bias_v,corr_u,corr_v;} ref_record_t;
@@ -94,9 +94,9 @@ void current_loop_init(void)
 #if BOARD_REF_CURRENT_LOOP
     ref_shadow_parameters_t p={1e4,1e4,1.02e6,1.02e6,1e-8,12.0,1.0,1.0};
     ref_ready=true;
-    for(unsigned j=0;j<105u;j++){
+    for(unsigned j=0;j<BOARD_DQ_CCR_COUNT;j++){
         ref_shadow_kernel_t k;
-        if(!ref_shadow_prepare(&k,p,(uint16_t)(848u+j),0u,0u,250u)){ref_ready=false;break;}
+        if(!ref_shadow_prepare(&k,p,(uint16_t)(BOARD_DQ_CCR_MIN+j),0u,0u,250u)){ref_ready=false;break;}
         ref_ap[j]=k.aperture_bias;ref_end[j]=k.end_bias;
         ref_gain=k.end_gain;ref_ap_gain=k.aperture_gain;
     }
@@ -224,10 +224,10 @@ void current_loop_poll(void)
     float u=((float)sample.raw_current_u_count-(float)offset.sum_u_count/512.0f)*BOARD_NOMINAL_A_PER_COUNT;
     float v=((float)sample.raw_current_v_count-(float)offset.sum_v_count/512.0f)*BOARD_NOMINAL_A_PER_COUNT;
 #if BOARD_REF_CURRENT_LOOP
-    if(!valid_ref || (!last_sample_us && elapsed>=1000u) || applied.u<848u || applied.u>952u
-        || applied.v<848u || applied.v>952u || applied.w<848u || applied.w>952u){motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;}
-    float predicted=ref_ap_gain*ref_next+ref_ap[applied.u-848u]+ref_ap[applied.v-848u];
-    ref_next=ref_gain*ref_next+ref_end[applied.u-848u]+ref_end[applied.v-848u];
+    if(!valid_ref || (!last_sample_us && elapsed>=1000u) || applied.u<BOARD_DQ_CCR_MIN || applied.u>BOARD_DQ_CCR_MAX
+        || applied.v<BOARD_DQ_CCR_MIN || applied.v>BOARD_DQ_CCR_MAX || applied.w<BOARD_DQ_CCR_MIN || applied.w>BOARD_DQ_CCR_MAX){motor_runtime_latch_fault(MOTOR_FAULT_FEEDBACK);return;}
+    float predicted=ref_ap_gain*ref_next+ref_ap[applied.u-BOARD_DQ_CCR_MIN]+ref_ap[applied.v-BOARD_DQ_CCR_MIN];
+    ref_next=ref_gain*ref_next+ref_end[applied.u-BOARD_DQ_CCR_MIN]+ref_end[applied.v-BOARD_DQ_CCR_MIN];
     float corrected_u=u-predicted,corrected_v=v-predicted;
     ref_record_t record={applied.u,applied.v,applied.w,ref_shadow_record(predicted),ref_shadow_record(predicted),
         ref_shadow_record(corrected_u),ref_shadow_record(corrected_v)};

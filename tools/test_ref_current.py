@@ -21,8 +21,6 @@ a=board_source.index('void PendSV_Handler(void)');b=board_source.index('\n',a)
 a=board_source.index('void ADC1_2_IRQHandler(void)');b=board_source.index('/** TIM2 每个',a)
 (out/'ref_adc_irq.h').write_text(board_source[a:b],encoding='utf8')
 (out/'dq_production_loop.h').write_text(loop_header((fw/'Core/Src/main.c').read_text(encoding='utf-8')),encoding='utf-8')
-old_main=subprocess.check_output(['git','show','ca5bf7a206c63e75685a6624cec80428922412f9:firmware/stm32f103/Core/Src/main.c'],cwd=r,text=True)
-(out/'dq_production_loop_old.h').write_text(loop_header(old_main),encoding='utf-8')
 # 计时覆盖契约：真实生产函数里快照量化、dq检查和代次检查均必须早于末次cost读取。
 production=(fw/'app/current_loop.c').read_text(encoding='utf-8')
 assert production.index('loop_point_t prepared=') < production.index('uint32_t computed=')
