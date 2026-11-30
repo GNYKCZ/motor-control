@@ -304,7 +304,11 @@ static bool report_version(void)
     size_t length=strlen(line);
 #elif BOARD_REF_CURRENT_LOOP
 #if BOARD_DQ_REFERENCE_MA==20
+#if BOARD_REF_KP_MILLI==1000
+    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_Q20_KP1_10NF_ADC250\r\n";
+#else
     static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_Q20_10NF_ADC250\r\n";
+#endif
 #else
     static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_ZERO_10NF_ADC250\r\n";
 #endif

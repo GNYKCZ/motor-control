@@ -28,7 +28,7 @@ assert production.index('elapsed>100000u') < production.index('uint32_t computed
 assert production.index('bool still_current=') < production.index('uint32_t computed=')
 assert production.index('loop_point_t prepared=') < production.index('mask=board_enter_critical();',production.index('loop_point_t prepared='))
 steps=[]
-inputs=[r/'tests/m1/test_ref_current.cpp',*sources,fw/'board/board_pwm.c',fw/'Core/Src/main.c',fw/'Core/Src/tim.c',fw/'m1_sampling.ioc',fw/'project_sources.json',r/'docs/dq_current_loop.md',r/'tests/m1/test_pwm_gate.cpp',r/'tests/m1/test_dq_current.cpp',r/'tests/control_core/test_current_control_bounded.c',Path(__file__),r/'tools/dq_report.py',r/'tools/sensor_capture.py']
+inputs=[r/'tests/m1/test_ref_current.cpp',*sources,fw/'board/board_pwm.c',fw/'Core/Src/main.c',fw/'Core/Src/tim.c',fw/'m1_sampling.ioc',fw/'project_sources.json',r/'docs/dq_current_loop.md',r/'docs/pi_kp_comparison.md',r/'tests/m1/test_pwm_gate.cpp',r/'tests/m1/test_dq_current.cpp',r/'tests/control_core/test_current_control_bounded.c',Path(__file__),r/'tools/dq_report.py',r/'tools/sensor_capture.py']
 inputs+=list((fw/'app').glob('*.h'))+list((fw/'board').glob('*.h'))+list((r/'control_core').glob('*.h'))+list(model.glob('*.h'))
 inputs.append(r/"tests/control_core/test_ref_shadow.c")
 inputs.append(fw/'board/board_io.c')
@@ -101,7 +101,7 @@ for d in (0,40,-40,20):
  command=[gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-DBOARD_DQ_CURRENT_LOOP=1','-DBOARD_REF_CURRENT_LOOP=0','-DBOARD_DQ_REFERENCE_MA='+str(d),configuration]
  p=subprocess.run(list(map(str,command)),cwd=r,env=env,capture_output=True,text=True)
  assert (p.returncode==0)==(d!=20);steps.append(dict(command=list(map(str,command)),returncode=p.returncode,expected_rejection=d==20,output=p.stdout+p.stderr))
-configuration.write_text('#include "board_config.h"\n_Static_assert(BOARD_DQ_REFERENCE_MA==20 && BOARD_DQ_PROFILE_ID==0x40008,"ARM default");\n',encoding='utf8')
+configuration.write_text('#include "board_config.h"\n_Static_assert(BOARD_DQ_REFERENCE_MA==20 && BOARD_DQ_PROFILE_ID==0x40009 && BOARD_REF_KP_MILLI==1000,"ARM default");\n',encoding='utf8')
 run([gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-D__arm__',configuration])
 configuration.write_text('#include "board_config.h"\n_Static_assert(!BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA==0,"DQ disabled");\n',encoding='utf8')
 run([gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-D__arm__','-DBOARD_DQ_CURRENT_LOOP=0',configuration])
@@ -112,25 +112,38 @@ assert parse_line(b"P1F1,FAILED_CONTROL_TIMING\r\n")["hint"]=="FAILED_CONTROL_TI
 assert parse_line(b"FW1,02-16-55,DQ_REF_ZERO_10NF_ADC250\r\n")
 assert parse_line(b"FW1,02-16-41,DQ_REF_ZERO_10NF_HIGH250\r\n")
 assert parse_line(b"FW1,02-19-33,DQ_REF_Q20_10NF_ADC250\r\n")
+assert parse_line(b"FW1,30-20-04,DQ_REF_Q20_KP1_10NF_ADC250\r\n")
 ref_oracle=out/'ref_kcl_oracle.exe'
 run([gcc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-I',r/'control_core',r/'tests/control_core/test_ref_shadow.c','-lm','-o',ref_oracle])
 print(run([ref_oracle]).strip())
-for reference,vector in ((0,0),(20,0)):
- tag=str(reference)+('_vector' if vector else '')
- define=['-DBOARD_DQ_VECTOR_DIAGNOSTIC='+str(vector),'-DBOARD_DQ_REFERENCE_MA='+str(reference),'-DBOARD_REF_CURRENT_LOOP=1'];objects=[]
+for kp_test in (500,1000,1500):
+ command=[gcc,'-std=c11','-fsyntax-only','-I',fw/'board','-DBOARD_REF_KP_MILLI='+str(kp_test),configuration]
+ p=subprocess.run(list(map(str,command)),cwd=r,env=env,capture_output=True,text=True)
+ assert (p.returncode==0)==(kp_test in (500,1000))
+comparisons=[]
+for reference,kp in ((0,500),(20,500),(20,1000)):
+ vector=0
+ tag=f'{reference}_kp{kp}'
+ define=['-DBOARD_REF_KP_MILLI='+str(kp),'-DBOARD_DQ_VECTOR_DIAGNOSTIC='+str(vector),'-DBOARD_DQ_REFERENCE_MA='+str(reference),'-DBOARD_REF_CURRENT_LOOP=1'];objects=[]
  for p in sources:
   obj=out/(tag+'_'+p.stem+'.o');run([gcc,'-std=c11',*flags,*define,'-c',p,'-o',obj]);objects.append(obj)
  board=out/(tag+'_board.o');cpp=[gcc.parent/'g++.exe','-std=c++11',*flags,*define]
  run([*cpp,'-include',model/'linkage.h','-x','c++','-c',fw/'board/board_pwm.c','-o',board])
  exe=out/(tag+'.exe');run([*cpp,r/'tests/m1/test_ref_current.cpp',board,*objects,'-Wl,--wrap=motor_runtime_poll_feedback','-Wl,--wrap=current_control_step_phase14','-lm','-o',exe])
  text=run([exe]);print(text)
- parsed=reports(text.encode());assert len(parsed)==1 and parsed[0]['configuration']['cfg']==(0x40008 if reference else 0x40007)
+ parsed=reports(text.encode());assert len(parsed)==1 and parsed[0]['configuration']['cfg']==((0x40009 if kp==1000 else 0x40008) if reference else 0x40007)
  points=parsed[0]['points'];assert len(points)>=245
  assert parsed[0]['accepted'] is False
  if reference==20:
   assert parse_line(("FW1,02-19-33,DQ_REF_Q20_10NF_ADC250\r\n").encode())['mode']=='DQ_REF_Q20_10NF_ADC250'
   assert max(p['reference'] for p in points)==20 and points[0]['reference']==0 and points[-1]['reference']<=1
   print('HOST LOCKED RL MODEL ONLY',json.dumps(parsed[0]['tracking']))
+  metric=dict(kp=str(kp),end_iq=points[-1]['iq'],plateau_peak=max(p['iq'] for p in points[100:225]),fall_mae=sum(abs(p['iq']-p['reference']) for p in points[225:])/25,rise_first18=next((i for i,p in enumerate(points) if p['iq']>=18),None))
+  metric.update(parsed[0]['tracking'])
+  comparisons.append(metric)
+  print('PI_METRICS',json.dumps(metric))
+  assert parsed[0]['kp_V_per_A']==kp/1000
+  assert 0<=metric['end_iq']<=20 and metric['plateau_peak']<=25
   assert parsed[0]['tracking']['platform_mean_abs_q_error_mA']<3
   assert 17<=parsed[0]['tracking']['platform_mean_iq_mA']<=23
   assert any(p['ccr_u']!=p['ccr_v'] or p['ccr_v']!=p['ccr_w'] for p in points)
@@ -161,4 +174,5 @@ for reference,vector in ((0,0),(20,0)):
   assert max(abs(p['candidate_v_0p1mA']) for p in points)<10
   assert all(p['ref_u_0p1mA']>500 and abs(p['id'])<2 and abs(p['iq'])<2 for p in points)
  evidence['result']='PASS';previous.write_text(json.dumps(evidence,indent=2)+'\n')
- (out/('trace_20.txt' if reference else 'trace.txt')).write_text(text)
+ (out/f'trace_{tag}.txt').write_text(text)
+(out/'kp_comparison.json').write_text(json.dumps(comparisons,indent=2))

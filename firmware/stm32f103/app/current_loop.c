@@ -40,7 +40,12 @@ void current_loop_device_failure(unsigned reason,uint32_t sequence,uint32_t devi
 static struct { uint32_t reason,sequence,t,u,v,angle;int32_t detail; } first_trip;
 static current_control_state_t state,pending_state;
 #if !BOARD_DQ_VECTOR_DIAGNOSTIC
-static const current_control_config_t config={{0.5f,150.0f,200.0f},{0.5f,150.0f,200.0f},
+#if BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA == 20
+#define CURRENT_KP (BOARD_REF_KP_MILLI * 0.001f)
+#else
+#define CURRENT_KP 0.5f
+#endif
+static const current_control_config_t config={{CURRENT_KP,150.0f,200.0f},{CURRENT_KP,150.0f,200.0f},
     0.04f,0.0577350269f,0.00099f,0.00101f};
 #endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
