@@ -14,6 +14,45 @@ static void check_phase(current_control_state_t before,current_control_config_t 
  near(ya.modulation.limited_voltage_d_V,yb.modulation.limited_voltage_d_V,.000005f);near(ya.modulation.limited_voltage_q_V,yb.modulation.limited_voltage_q_V,.000005f);
  near(a.integral_d_V,b.integral_d_V,.00001f);near(a.integral_q_V,b.integral_q_V,.00001f);
 }
+
+#if defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 3
+static void check_wide_range(void)
+{
+    const current_control_config_t config = {{.5f,150,200},{.5f,150,200},.8f,.721687836f,.00099f,.00101f};
+    for (unsigned phase = 0; phase < 16384u; ++phase) {
+        current_control_state_t state = {0,5.0f};
+        const current_control_input_t input = {0,0,0,0,.9f,12,.001f};
+        current_control_output_t output;
+        CHECK(current_control_step_phase14(&state,config,input,phase,&output));
+        CHECK(output.is_reference_limited && output.modulation.is_voltage_limited);
+        near(output.limited_reference_q_A,.8f,.000001f);
+        near(output.modulation.limited_voltage_q_V,5.0f,.00001f);
+        const float duties[] = {output.modulation.duty_u,output.modulation.duty_v,output.modulation.duty_w};
+        for (unsigned i = 0; i < 3; ++i) {
+            const long ticks = lroundf(duties[i]*1800.0f);
+            CHECK(ticks >= 250 && ticks <= 1550);
+        }
+    }
+    /* 独立锁转 RL 解析模型。用实际量化的占空比还原 q 电压。 */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        current_control_state_t state = {0};
+        double current = 0.0;
+        for (unsigned i = 0; i < 1000; ++i) {
+            const float reference = sign*fminf(.8f,i*.0015f);
+            const current_control_input_t input = {0,(float)(current*sqrt(3.0)/2.0),0,0,reference,12,.001f};
+            current_control_output_t output;
+            CHECK(current_control_step_phase14(&state,config,input,0u,&output));
+            const long line_ticks = lroundf(output.modulation.duty_v*1800.0f)-lroundf(output.modulation.duty_w*1800.0f);
+            const double steady = line_ticks*12.0/(1800.0*sqrt(3.0)*5.5);
+            current = steady+(current-steady)*exp(-5.5*.001/.0009);
+            CHECK(fabs(current) < .84);
+        }
+        near((float)current,sign*.8f,.003f);
+    }
+    puts("PASS 0.8 A both directions, 5 V radial clamp and all-angle PWM 250..1550");
+}
+#endif
+
 int main(void) {
  current_control_config_t c={{.5f,150,200},{.5f,150,200},.04f,.0577350269f,.00099f,.00101f};
  const float currents[]={-.15f,-.08f,0,.08f,.15f};unsigned count=0;
@@ -46,14 +85,20 @@ int main(void) {
   CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));
   CHECK(!current_control_step_phase14(&a,bad,x,0u,&y));CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));
  }
- current_control_state_t large={2,0},saved=large;current_control_output_t rejected;
+#if defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 3
+ check_wide_range();
+ current_control_state_t large={6,0},saved=large;
+#else
+ current_control_state_t large={2,0},saved=large;
+#endif
+ current_control_output_t rejected;
  current_control_config_t more=c;more.d.ki_V_per_A_s=500;more.d.tracking_gain_per_s=0;more.maximum_dt_s=.002f;
  current_control_input_t impulse={-.2f,0,0,0,0,12,.002f};
  CHECK(!current_control_step_bounded(&large,more,impulse,&rejected));CHECK(!memcmp(&large,&saved,sizeof(large)) && !rejected.is_valid);
  CHECK(!current_control_step_phase14(&large,more,impulse,0u,&rejected));CHECK(!memcmp(&large,&saved,sizeof(large)) && !rejected.is_valid);
  {current_control_state_t a={0},before=a;current_control_output_t y;current_control_input_t x={0,0,0,0,0,12,.001f};
  CHECK(!current_control_step_phase14(&a,c,x,16384u,&y));CHECK(!y.is_valid && !memcmp(&a,&before,sizeof(a)));}
- const float invalid[]={NAN,INFINITY,-INFINITY,3.0f};
+ const float invalid[]={NAN,INFINITY,-INFINITY,7.0f};
  for(unsigned i=0;i<4;i++) {
   current_control_state_t a={.1f,-.1f},before=a;current_control_output_t y;
   current_control_input_t x={invalid[i],0,0,0,0,12,.001f};

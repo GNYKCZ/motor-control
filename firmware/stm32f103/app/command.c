@@ -2,6 +2,7 @@
  * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 固定P1C1 23B / P1R2 95B / P1Z1 138B / P1V1 221B；无printf、浮点或动态分配。
  * RX状态仅在UART IRQ/短临界区修改；TX缓冲只由前台修改，TC前保持借用。 */
+#include "serial_frame.h"
 #include "command.h"
 #include "board_io.h"
 #include "motor_runtime.h"
@@ -51,15 +52,6 @@ static const uint8_t single_widths[24]={8,2,2,2,8,8,2,2,2,2,2,4,8,8,8,8,4,4,2,8,
 static unsigned scan_field, scan_digits;
 static const uint8_t *sequence_widths; static unsigned sequence_fields;
 
-/** CCITT-FALSE: poly1021/initFFFF/no reflection/xorout0，最多8步。 */
-static uint16_t crc_byte(uint16_t crc, uint8_t byte)
-{
-    crc ^= (uint16_t)((uint16_t)byte << 8);
-    for (unsigned i=0u; i<8u; ++i) {
-        crc = (uint16_t)((crc & 0x8000u) ? ((uint32_t)crc << 1)^0x1021u : (uint32_t)crc << 1);
-    }
-    return crc;
-}
 
 /** 已持锁/IRQ：单槽可丢回执，STOP优先；高位标记前一待回执被丢，不承诺必达。 */
 static void queue_reply(uint32_t sequence, uint8_t code, uint8_t result)
@@ -144,7 +136,7 @@ void command_receive_byte(uint8_t byte, uint32_t now_us)
         rx_received_crc=(uint16_t)((rx_received_crc<<4)|digit);
     } else if (i==21u) { if (byte!='\r') { rx_bad=true; } }
     else if (i==22u) { if (byte!='\n') { rx_bad=true; } }
-    if (i<17u) { rx_crc=crc_byte(rx_crc,byte); }
+    if (i<17u) { rx_crc=serial_crc_byte(rx_crc,byte); }
     if (byte=='\n') {
         uint8_t result=REPLY_OK;
         if (i!=22u || rx_bad) { result=REPLY_FORMAT; }
@@ -175,11 +167,6 @@ void command_receive_byte(uint8_t byte, uint32_t now_us)
     } else { rx_index=i+1u; }
 }
 
-static char hex_digit(uint32_t value, unsigned shift)
-{
-    static const char hex[]="0123456789ABCDEF";
-    return hex[(value>>shift)&15u];
-}
 
 /** 固定位置输出一字符；状态已经冻结，不在组帧过程中混读运行状态。 */
 static char reply_character(unsigned i)
@@ -187,14 +174,14 @@ static char reply_character(unsigned i)
     if (reply.code==REQUEST_SCAN_STATUS && BOARD_SCAN_ENABLED) {
         const char *prefix=BOARD_SINGLE_U ? "P1A3," : (BOARD_ALIGNMENT_MODE ? "P1A2," : "P1A1,");
         if (i<5u) { return prefix[i]; }
-        if (i>=reply_length-6u && i<reply_length-2u) { return hex_digit(reply_crc,(reply_length-3u-i)*4u); }
+        if (i>=reply_length-6u && i<reply_length-2u) { return serial_hex_digit(reply_crc,(reply_length-3u-i)*4u); }
         if (i>=reply_length-2u) { return i==reply_length-2u ? '\r' : '\n'; }
         if (!scan_digits) {
             scan_field++;
             if (scan_field<sequence_fields) { scan_digits=sequence_widths[scan_field]; }
             return ',';
         }
-        scan_digits--; return hex_digit(scan_fields[scan_field],scan_digits*4u);
+        scan_digits--; return serial_hex_digit(scan_fields[scan_field],scan_digits*4u);
     }
     if (reply.code==REQUEST_ZERO_STATUS || (reply.code==REQUEST_CURRENT_STATUS && !BOARD_SCAN_ENABLED)) {
         const char *prefix=reply.code==REQUEST_ZERO_STATUS ? "P1Z1," : "P1V1,";
@@ -202,63 +189,63 @@ static char reply_character(unsigned i)
         if (i==13u || i==16u || i==19u || i==22u || i==31u || i==40u || i==49u
             || i==54u || i==63u || i==72u || i==77u || i==82u || i==87u || i==92u
             || i==95u || i==104u || i==113u || i==122u || i==131u) { return ','; }
-        if (i<=12u) { return hex_digit(reply.sequence,(12u-i)*4u); }
-        if (i<=15u) { return hex_digit(reply.code,(15u-i)*4u); }
-        if (i<=18u) { return hex_digit(reply.result,(18u-i)*4u); }
-        if (i<=21u) { return hex_digit((uint32_t)reply_status.state,(21u-i)*4u); }
-        if (i<=30u) { return hex_digit(reply_status.fault_flags,(30u-i)*4u); }
-        if (i<=39u) { return hex_digit(reply_status.sequence,(39u-i)*4u); }
-        if (i<=48u) { return hex_digit(reply_status.completed_us,(48u-i)*4u); }
-        if (i<=53u) { return hex_digit(reply_zero.offset.accepted_count,(53u-i)*4u); }
-        if (i<=62u) { return hex_digit(reply_zero.offset.sum_u_count,(62u-i)*4u); }
-        if (i<=71u) { return hex_digit(reply_zero.offset.sum_v_count,(71u-i)*4u); }
-        if (i<=76u) { return hex_digit(reply_zero.offset.minimum_u_count,(76u-i)*4u); }
-        if (i<=81u) { return hex_digit(reply_zero.offset.maximum_u_count,(81u-i)*4u); }
-        if (i<=86u) { return hex_digit(reply_zero.offset.minimum_v_count,(86u-i)*4u); }
-        if (i<=91u) { return hex_digit(reply_zero.offset.maximum_v_count,(91u-i)*4u); }
-        if (i<=94u) { return hex_digit(reply_zero.flags,(94u-i)*4u); }
-        if (i<=103u) { return hex_digit(reply_zero.scale_nA,(103u-i)*4u); }
-        if (i<=112u) { return hex_digit(reply_zero.began_us,(112u-i)*4u); }
-        if (i<=121u) { return hex_digit(reply_zero.ended_us,(121u-i)*4u); }
-        if (i<=130u) { return hex_digit(reply_zero.profile_id,(130u-i)*4u); }
+        if (i<=12u) { return serial_hex_digit(reply.sequence,(12u-i)*4u); }
+        if (i<=15u) { return serial_hex_digit(reply.code,(15u-i)*4u); }
+        if (i<=18u) { return serial_hex_digit(reply.result,(18u-i)*4u); }
+        if (i<=21u) { return serial_hex_digit((uint32_t)reply_status.state,(21u-i)*4u); }
+        if (i<=30u) { return serial_hex_digit(reply_status.fault_flags,(30u-i)*4u); }
+        if (i<=39u) { return serial_hex_digit(reply_status.sequence,(39u-i)*4u); }
+        if (i<=48u) { return serial_hex_digit(reply_status.completed_us,(48u-i)*4u); }
+        if (i<=53u) { return serial_hex_digit(reply_zero.offset.accepted_count,(53u-i)*4u); }
+        if (i<=62u) { return serial_hex_digit(reply_zero.offset.sum_u_count,(62u-i)*4u); }
+        if (i<=71u) { return serial_hex_digit(reply_zero.offset.sum_v_count,(71u-i)*4u); }
+        if (i<=76u) { return serial_hex_digit(reply_zero.offset.minimum_u_count,(76u-i)*4u); }
+        if (i<=81u) { return serial_hex_digit(reply_zero.offset.maximum_u_count,(81u-i)*4u); }
+        if (i<=86u) { return serial_hex_digit(reply_zero.offset.minimum_v_count,(86u-i)*4u); }
+        if (i<=91u) { return serial_hex_digit(reply_zero.offset.maximum_v_count,(91u-i)*4u); }
+        if (i<=94u) { return serial_hex_digit(reply_zero.flags,(94u-i)*4u); }
+        if (i<=103u) { return serial_hex_digit(reply_zero.scale_nA,(103u-i)*4u); }
+        if (i<=112u) { return serial_hex_digit(reply_zero.began_us,(112u-i)*4u); }
+        if (i<=121u) { return serial_hex_digit(reply_zero.ended_us,(121u-i)*4u); }
+        if (i<=130u) { return serial_hex_digit(reply_zero.profile_id,(130u-i)*4u); }
         if (reply.code==REQUEST_CURRENT_STATUS) {
             if (i==136u || i==145u || i==154u || i==159u || i==164u || i==169u
                 || i==174u || i==183u || i==192u || i==197u || i==202u || i==205u || i==214u) { return ','; }
-            if (i<=135u) { return hex_digit(reply_current.samples.accepted_count,(135u-i)*4u); }
-            if (i<=144u) { return hex_digit(reply_current.samples.sum_u_count,(144u-i)*4u); }
-            if (i<=153u) { return hex_digit(reply_current.samples.sum_v_count,(153u-i)*4u); }
-            if (i<=158u) { return hex_digit(reply_current.samples.minimum_u_count,(158u-i)*4u); }
-            if (i<=163u) { return hex_digit(reply_current.samples.maximum_u_count,(163u-i)*4u); }
-            if (i<=168u) { return hex_digit(reply_current.samples.minimum_v_count,(168u-i)*4u); }
-            if (i<=173u) { return hex_digit(reply_current.samples.maximum_v_count,(173u-i)*4u); }
-            if (i<=182u) { return hex_digit(reply_current.began_us,(182u-i)*4u); }
-            if (i<=191u) { return hex_digit(reply_current.ended_us,(191u-i)*4u); }
-            if (i<=196u) { return hex_digit(reply_current.first_angle,(196u-i)*4u); }
-            if (i<=201u) { return hex_digit(reply_current.last_angle,(201u-i)*4u); }
-            if (i<=204u) { return hex_digit(reply_current.overflow,(204u-i)*4u); }
-            if (i<=213u) { return hex_digit(reply_current.action_id,(213u-i)*4u); }
-            if (i<=218u) { return hex_digit(reply_crc,(218u-i)*4u); }
+            if (i<=135u) { return serial_hex_digit(reply_current.samples.accepted_count,(135u-i)*4u); }
+            if (i<=144u) { return serial_hex_digit(reply_current.samples.sum_u_count,(144u-i)*4u); }
+            if (i<=153u) { return serial_hex_digit(reply_current.samples.sum_v_count,(153u-i)*4u); }
+            if (i<=158u) { return serial_hex_digit(reply_current.samples.minimum_u_count,(158u-i)*4u); }
+            if (i<=163u) { return serial_hex_digit(reply_current.samples.maximum_u_count,(163u-i)*4u); }
+            if (i<=168u) { return serial_hex_digit(reply_current.samples.minimum_v_count,(168u-i)*4u); }
+            if (i<=173u) { return serial_hex_digit(reply_current.samples.maximum_v_count,(173u-i)*4u); }
+            if (i<=182u) { return serial_hex_digit(reply_current.began_us,(182u-i)*4u); }
+            if (i<=191u) { return serial_hex_digit(reply_current.ended_us,(191u-i)*4u); }
+            if (i<=196u) { return serial_hex_digit(reply_current.first_angle,(196u-i)*4u); }
+            if (i<=201u) { return serial_hex_digit(reply_current.last_angle,(201u-i)*4u); }
+            if (i<=204u) { return serial_hex_digit(reply_current.overflow,(204u-i)*4u); }
+            if (i<=213u) { return serial_hex_digit(reply_current.action_id,(213u-i)*4u); }
+            if (i<=218u) { return serial_hex_digit(reply_crc,(218u-i)*4u); }
             return i==219u ? '\r' : '\n';
         }
-        if (i<=135u) { return hex_digit(reply_crc,(135u-i)*4u); }
+        if (i<=135u) { return serial_hex_digit(reply_crc,(135u-i)*4u); }
         return i==136u ? '\r' : '\n';
     }
     static const char prefix[]="P1R2,";
     if (i<5u) { return prefix[i]; }
-    if (i<=12u) { return hex_digit(reply.sequence,(12u-i)*4u); }
+    if (i<=12u) { return serial_hex_digit(reply.sequence,(12u-i)*4u); }
     if (i==13u || i==16u || i==19u || i==22u || i==31u || i==40u || i==49u || i==58u || i==67u || i==76u || i==85u || i==88u) { return ','; }
-    if (i<=15u) { return hex_digit(reply.code,(15u-i)*4u); }
-    if (i<=18u) { return hex_digit(reply.result,(18u-i)*4u); }
-    if (i<=21u) { return hex_digit((uint32_t)reply_status.state,(21u-i)*4u); }
-    if (i<=30u) { return hex_digit(reply_status.fault_flags,(30u-i)*4u); }
-    if (i<=39u) { return hex_digit(reply_status.sequence,(39u-i)*4u); }
-    if (i<=48u) { return hex_digit(reply_status.completed_us,(48u-i)*4u); }
-    if (i<=57u) { return hex_digit(reply_action.id,(57u-i)*4u); }
-    if (i<=66u) { return hex_digit(reply_action.requested_us,(66u-i)*4u); }
-    if (i<=75u) { return hex_digit(reply_action.started_us,(75u-i)*4u); }
-    if (i<=84u) { return hex_digit(reply_action.ended_us,(84u-i)*4u); }
-    if (i<=87u) { return hex_digit((uint32_t)reply_action.reason|reply_action.timing_flags,(87u-i)*4u); }
-    if (i<=92u) { return hex_digit(reply_crc,(92u-i)*4u); }
+    if (i<=15u) { return serial_hex_digit(reply.code,(15u-i)*4u); }
+    if (i<=18u) { return serial_hex_digit(reply.result,(18u-i)*4u); }
+    if (i<=21u) { return serial_hex_digit((uint32_t)reply_status.state,(21u-i)*4u); }
+    if (i<=30u) { return serial_hex_digit(reply_status.fault_flags,(30u-i)*4u); }
+    if (i<=39u) { return serial_hex_digit(reply_status.sequence,(39u-i)*4u); }
+    if (i<=48u) { return serial_hex_digit(reply_status.completed_us,(48u-i)*4u); }
+    if (i<=57u) { return serial_hex_digit(reply_action.id,(57u-i)*4u); }
+    if (i<=66u) { return serial_hex_digit(reply_action.requested_us,(66u-i)*4u); }
+    if (i<=75u) { return serial_hex_digit(reply_action.started_us,(75u-i)*4u); }
+    if (i<=84u) { return serial_hex_digit(reply_action.ended_us,(84u-i)*4u); }
+    if (i<=87u) { return serial_hex_digit((uint32_t)reply_action.reason|reply_action.timing_flags,(87u-i)*4u); }
+    if (i<=92u) { return serial_hex_digit(reply_crc,(92u-i)*4u); }
     return i==93u ? '\r' : '\n';
 }
 
@@ -269,10 +256,53 @@ void command_enable_version_report(void)
 
 static bool report_version(void)
 {
-#if BOARD_DQ_CURRENT_LOOP
+#define FIRMWARE_BANNER(mode) "FW1," BOARD_FIRMWARE_VERSION "," mode "\r\n"
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-#define FIRMWARE_MODE "DQ_VEC0"
-#elif BOARD_DQ_REFERENCE_MA == 0
+    /* 每次复位仅一个独立四点实验，启动前选择不触发输出。 */
+    static const char low[]=FIRMWARE_BANNER("DQ_VEC0_CAL4_REF_SHADOW_10NF_LOW225");
+    static const char high[]=FIRMWARE_BANNER("DQ_VEC0_CAL4_REF_SHADOW_10NF_HIGH250");
+    static const char invalid[]=FIRMWARE_BANNER("DQ_VEC0_CAL4_REF_SHADOW_10NF_INVALID");
+    uint16_t phase=diag_trace_adc_phase();
+    const char *line=phase==250u ? high : (phase==225u ? low : invalid);
+    size_t length=strlen(line);
+#else
+#if BOARD_REF_CURRENT_LOOP
+#if BOARD_CURRENT_FRF_HZ
+#define FIRMWARE_MODE "DQ_REF_FRF"
+#elif BOARD_JOINT_COGGING == 1
+#define FIRMWARE_MODE "JOINT_COGGING_SCAN"
+#elif BOARD_JOINT_COGGING == 2
+#define FIRMWARE_MODE "JOINT_COGGING_FF"
+#elif BOARD_JOINT_MODE == 1
+#define FIRMWARE_MODE "JOINT_PI"
+#elif BOARD_JOINT_MODE == 2
+#define FIRMWARE_MODE "JOINT_PI_ESO"
+#elif BOARD_JOINT_MODE == 3
+#define FIRMWARE_MODE "JOINT_MPC_ESO"
+#elif BOARD_POSITION_LOOP
+#define FIRMWARE_MODE "DQ_REF_POSITION_10NF_ADC250"
+#elif BOARD_SPEED_LOOP
+#define FIRMWARE_MODE "DQ_REF_SPEED_10NF_ADC250"
+#elif BOARD_DQ_REFERENCE_MA==60 && BOARD_REF_KI==500
+#define FIRMWARE_MODE "DQ_REF_Q60_REV_KI500_ADC250"
+#elif BOARD_DQ_REFERENCE_MA==60
+#define FIRMWARE_MODE "DQ_REF_Q60_REV_ADC250"
+#elif BOARD_DQ_REFERENCE_MA==20
+#if BOARD_REF_KI==300
+#define FIRMWARE_MODE "DQ_REF_Q20_KI300_10NF_ADC250"
+#elif BOARD_REF_KI==250
+#define FIRMWARE_MODE "DQ_REF_Q20_KI250_10NF_ADC250"
+#elif BOARD_REF_KP_MILLI==1000
+#define FIRMWARE_MODE "DQ_REF_Q20_KP1_10NF_ADC250"
+#else
+#define FIRMWARE_MODE "DQ_REF_Q20_10NF_ADC250"
+#endif
+#else
+#define FIRMWARE_MODE "DQ_REF_ZERO_10NF_ADC250"
+#endif
+#else
+#if BOARD_DQ_CURRENT_LOOP
+#if BOARD_DQ_REFERENCE_MA == 0
 #define FIRMWARE_MODE "DQ_ZERO"
 #elif BOARD_DQ_REFERENCE_MA == 40
 #define FIRMWARE_MODE "DQ_POS40"
@@ -294,29 +324,12 @@ static bool report_version(void)
 #else
 #define FIRMWARE_MODE "SCAN_POS"
 #endif
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-    /* 每次复位仅一个独立四点实验，启动前选择不触发输出。 */
-    static const char low[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_10NF_LOW225\r\n";
-    static const char high[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_10NF_HIGH250\r\n";
-    static const char invalid[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_VEC0_CAL4_REF_SHADOW_10NF_INVALID\r\n";
-    uint16_t phase=diag_trace_adc_phase();
-    const char *line=phase==250u ? high : (phase==225u ? low : invalid);
-    size_t length=strlen(line);
-#elif BOARD_REF_CURRENT_LOOP
-#if BOARD_DQ_REFERENCE_MA==20
-#if BOARD_REF_KP_MILLI==1000
-    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_Q20_KP1_10NF_ADC250\r\n";
-#else
-    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_Q20_10NF_ADC250\r\n";
 #endif
-#else
-    static const char line[]="FW1," BOARD_FIRMWARE_VERSION ",DQ_REF_ZERO_10NF_ADC250\r\n";
-#endif
+    static const char line[]=FIRMWARE_BANNER(FIRMWARE_MODE);
     size_t length=sizeof(line)-1u;
-#else
-    static const char line[]="FW1," BOARD_FIRMWARE_VERSION "," FIRMWARE_MODE "\r\n";
-    size_t length=sizeof(line)-1u;
+#undef FIRMWARE_MODE
 #endif
+#undef FIRMWARE_BANNER
     if (version_report!=1u) { return false; }
     if (board_serial_is_busy()) { return true; }
     if (board_start_serial_write(line,length)) {
@@ -374,7 +387,10 @@ static void local_flow_poll(uint32_t now_us)
             } else { local_flow_failed(6u,REPLY_DENIED); }
         } else if ((int32_t)(now_us-flow_deadline_us)>=0) { local_flow_failed(7u,REPLY_TIMEOUT); }
     } else if (flow_state==FLOW_READY && !motor_runtime_zero_is_ready()) {
-        local_flow_failed(6u,REPLY_DENIED);
+        if (BOARD_JOINT_MODE) {
+            /* 暂时失去启动资格，只恢复静止采零。动作一旦登记就走上面的结果分支。 */
+            flow_state=FLOW_WAIT; flow_notice=1u; flow_deadline_us=now_us+3000000u;
+        } else { local_flow_failed(6u,REPLY_DENIED); }
     }
 }
 
@@ -471,7 +487,7 @@ bool command_poll(uint32_t now_us)
     if (board_serial_is_busy()) { return true; }
     char byte=reply_character(reply_index);
     reply_line[reply_index]=byte;
-    if (reply_index<reply_length-6u) { reply_crc=crc_byte(reply_crc,(uint8_t)byte); }
+    if (reply_index<reply_length-6u) { reply_crc=serial_crc_byte(reply_crc,(uint8_t)byte); }
     reply_index++;
     if (reply_index==reply_length) {
         reply_building=false;

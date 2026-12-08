@@ -21,7 +21,7 @@
 #include "usart.h"
 
 /* USER CODE BEGIN 0 */
-/* USART2 115200用于VOFA ASCII/CRC，IRQ priority3低于REF控制；协议在command，不在此初始化函数。 */
+/* USART2 230400 用于 ASCII/CRC，IRQ 优先级低于 REF 控制。 */
 
 /* USER CODE END 0 */
 
@@ -40,7 +40,7 @@ void MX_USART2_UART_Init(void)
 
   /* USER CODE END USART2_Init 1 */
   huart2.Instance = USART2;
-  huart2.Init.BaudRate = 115200;
+  huart2.Init.BaudRate = 230400;
   huart2.Init.WordLength = UART_WORDLENGTH_8B;
   huart2.Init.StopBits = UART_STOPBITS_1;
   huart2.Init.Parity = UART_PARITY_NONE;

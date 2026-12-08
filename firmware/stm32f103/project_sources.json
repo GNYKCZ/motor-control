@@ -3,6 +3,7 @@
   "cpu": "Cortex-M3",
   "compiler_version": "6.13.1",
   "optimization": "O2",
+  "defines": ["USE_HAL_DRIVER", "STM32F103xB", "BOARD_REF_KI=500", "BOARD_DQ_REFERENCE_MA=60"],
   "includes": [
     "Core/Inc",
     "board",
@@ -48,7 +49,8 @@
     "app/current_loop.c",
     "app/diag_trace.c",
     "../../control_core/current_control.c",
-    "../../control_core/foc_math.c"
+    "../../control_core/foc_math.c",
+    "../../control_core/joint_control.c"
   ],
   "startup": "MDK-ARM/startup_stm32f103xb.s",
   "scatter": "MDK-ARM/m1_sampling.sct"

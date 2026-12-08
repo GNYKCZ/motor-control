@@ -72,7 +72,7 @@ M3b将同一feedback模块接入前台，输出版本为[M3B1](../../docs/m3b_fe
 | `Core/Src/adc.c` | [adc.c](Core/Src/adc.c)、[board_io.c](board/board_io.c) | **CubeMX 生成配置 + 自编完成事件**：双 ADC 注入同步；双 JEOC 才发布原始值 |
 | `Core/Src/spi.c`、DMA | [spi.c](Core/Src/spi.c)、[dma.c](Core/Src/dma.c)、[board_io.c](board/board_io.c) | **CubeMX 生成基础配置 + 自编 DMA 事务**：配置 SPI1/双 DMA；board 管理缓冲、CRC/长度/时间和完整发布 |
 | `Core/Src/tim.c` | [tim.c](Core/Src/tim.c)、[board_io.c](board/board_io.c) | **CubeMX 生成**：TIM1 仅计数/TRGO，TIM2 50 us，TIM4 1 MHz；board 只清状态、起动计数/事件和扩展时间 |
-| `Core/Src/usart.c` | [usart.c](Core/Src/usart.c)、[telemetry.c](app/telemetry.c) | **CubeMX 生成 + 自编有界收发**：115200/8N1 TX_RX；RX/TXE/TC由board_uart独占，命令语义见P1a1契约 |
+| `Core/Src/usart.c` | [usart.c](Core/Src/usart.c)、[telemetry.c](app/telemetry.c) | 230400 / 8N1、TX_RX。RX/TXE/TC 由 board_uart 独占，命令语义见 P1a1 契约 |
 | `Drivers/motor/foc.c`、`foc.h` 及控制参数/查表 | **M1 暂未引入**；未来控制核位置见 [SOURCES.md](SOURCES.md) | 当前无控制环调用者，作者自定义源码公开再发布许可尚未明确；不能把可运行参考工程冒称本仓库已移植 FOC |
 | HAL/CMSIS、ST 系统和启动模板 | [Drivers/](Drivers/)、[system_stm32f1xx.c](Core/Src/system_stm32f1xx.c)、[startup](MDK-ARM/startup_stm32f103xb.s) | **直接原样复用**：39 个必要厂家文件逐项保留原字节、许可与署名，见 [准确来源/哈希清单](vendor_sources.json) |
 | `MDK-ARM/stm32_foc_test.uvprojx` | [m1_sampling.uvprojx](MDK-ARM/m1_sampling.uvprojx)、[project_sources.json](project_sources.json) | **保留工程形态，重建源清单**：沿用 ARM Compiler/O2 约束，原项目文件未直接复制 |
@@ -136,7 +136,7 @@ CRC 合格；传输22 us <=40 us；从开始到 ADC 完成50 us <=200 us
 它们构成传输区间，不是传感器内部精确采样时刻。考虑手册 <5 us 内部延迟、SPI 传输和 IRQ
 延迟后，物理角度年龄还需实测/进一步界定。本批不使用角度做实时换相。
 
-串口是115200、8N1、TX_RX；周期日志每100ms尝试开始一行。当前前缀`M3B3`，固定16字段的
+串口为 230400、8N1、TX_RX。历史 M3B3 周期日志每 100 ms 尝试发一行，固定 16 字段的
 含义、单位、范围和已删字段理由见[M3B3契约](../../docs/m3b3_compact_log.md)。
 M1/M2C1/M3B1/M3B2是历史格式，解析器仍兼容；不把历史完整字段表当作当前周期输出。
 UART忙时不重写在途缓冲，有界放弃本行，不再维护未输出的skip计数；周期日志没有主机ACK；P1a1请求有独立P1R1回执，

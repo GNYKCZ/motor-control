@@ -53,7 +53,7 @@ def main():
         object_file = output / (source.stem + ".o")
         command = [compiler / "armclang.exe", "--target=arm-arm-none-eabi", "-mcpu=cortex-m3",
                    "-mfloat-abi=soft", "-std=c11", "-O2", "-g", "-ffunction-sections", "-fdata-sections",
-                   "-Wall", "-Wextra", "-DSTM32F103xB", "-DUSE_HAL_DRIVER", "-D__MICROLIB",
+                   "-Wall", "-Wextra", "-D__MICROLIB", *("-D" + define for define in project["defines"]),
                    "-DBOARD_SCAN_DIRECTION="+str(arguments.scan_direction),
                    "-DBOARD_ALIGNMENT_MODE="+str(arguments.alignment_side)]
         # 厂家文件原样保留；其警告仍完整记录，自编源码则将全部警告作为错误。
@@ -82,9 +82,8 @@ def main():
                     # 反复重写（含带用户名的uvguix与自动生成的scvd），不能作为字节级输入。
                     and not any(marker in path.name
                                 for marker in (".uvprojx", ".uvopt", ".uvguix", ".scvd", ".bak")))
-    # 共享控制核依赖：正式固件直接编译canonical测量及反馈模块，禁止复制第二份源码。
-    inputs += [root / "control_core" / (name + suffix)
-               for name in ("sensor_input", "feedback") for suffix in (".c", ".h")]
+    # 共享控制核直接参加目标构建，记录同目录的源文件和头文件。
+    inputs += sorted(path for path in (root / "control_core").iterdir() if path.suffix in {".c", ".h"})
     inputs += [Path(__file__).resolve()]
     top_level = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

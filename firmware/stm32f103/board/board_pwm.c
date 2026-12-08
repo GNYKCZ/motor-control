@@ -16,8 +16,8 @@ static uint32_t pending_current_sequence,pending_sample_us;
 static unsigned pending_scan_step;
 static uint16_t largest_tick, window_margin;
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-static uint16_t pending_cal_duty; /**< 已请求的点占空比tick，只在UEV安全窗口写入三路CCR。 */
-static unsigned pending_cal_point;
+static const uint16_t calibration_duty[BOARD_DQ_CAL_POINTS] = BOARD_DQ_CAL_DUTIES;
+static unsigned pending_cal_point; /**< 只在UEV安全窗口按固定表写入三路CCR。 */
 static bool shadow_waiting;
 static uint16_t shadow_loaded=UINT16_MAX,shadow_preloaded;
 /* 返回同一代次最近已经确认自然UEV装入的值；漏处理更新事件时证据无效。 */
@@ -48,52 +48,22 @@ static bool output_was_enabled; /**< 本代次是否真正开过MOE；Break会�
 static bool stop_snapshot_needed; /**< 启动已发起但尚未通过校验：失败时也要留下停机配置快照。 */
 #define PHASE_CHANNELS (TIM_CCER_CC1E | TIM_CCER_CC2E | TIM_CCER_CC3E)
 
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-/** 四点标定只接受板级批准的三相相同占空比；不能借标定入口改变矢量或相序。 */
-static bool cal_duty_is_allowed(uint16_t duty)
-{
-    return duty==BOARD_DQ_CAL_DUTY_0 || duty==BOARD_DQ_CAL_DUTY_30
-        || duty==BOARD_DQ_CAL_DUTY_50 || duty==BOARD_DQ_CAL_DUTY_70;
-}
-#endif
-
-/** ADC注入相位运行时切换(225us低电平窗/250us高电平窗)；当前四点标定构建固定225us，
- * 不再由手势调用，接口保留给后续采样位置对照。只在输出关闭时调用；真实目标写TIM2 CCR2并回读校验。
- * 主机构建没有TIM2寄存器模型(pwm_model的CCR2与TIM1共用ID)，只验证相位选择逻辑。 */
-bool board_set_adc_phase(uint16_t phase_us)
-{
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-    if (phase_us!=225u && phase_us!=250u) { return false; }
-#if defined(__arm__) || defined(__ARM_ARCH)
-    if ((TIM2->CR1 & TIM_CR1_CEN)==0u) { return false; }
-    TIM2->CCR2=phase_us;
-    TIM2->EGR=TIM_EGR_UG; /* 立即装载，避免等TIM2自身更新事件。 */
-    return (uint16_t)TIM2->CCR2==phase_us;
-#else
-    return true;
-#endif
-#else
-    (void)phase_us;
-    return false;
-#endif
-}
-
-bool board_set_cal_duty(uint16_t duty, uint32_t generation, unsigned point)
+bool board_set_cal_duty(uint32_t generation, unsigned point)
 {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
     uint32_t mask=board_enter_critical();
-    bool accepted=cal_duty_is_allowed(duty) && point<BOARD_DQ_CAL_POINTS
+    bool accepted=point<BOARD_DQ_CAL_POINTS
         && pending_phase==PWM_IDLE && generation==pending_generation
         && board_output_is_ready() && (TIM1->BDTR & TIM_BDTR_MOE)!=0u;
     if (accepted) {
         /* 只登记请求；三个CCR必须在下一次UEV之后的同一安全窗口内写入，见TIM1_UP_IRQHandler。 */
-        pending_cal_duty=duty; pending_cal_point=point;
+        pending_cal_point=point;
         pending_phase=PWM_WAIT_CAL_WRITE; TIM1->DIER |= TIM_DIER_UIE;
     }
     board_leave_critical(mask);
     return accepted;
 #else
-    (void)duty; (void)generation; (void)point;
+    (void)generation; (void)point;
     return false;
 #endif
 }
@@ -300,11 +270,12 @@ void TIM1_UP_IRQHandler(void)
          * 三相可能一新一旧，立即停机而不是让短暂电压矢量继续。CNT余量16.7us，
          * 覆盖ADC/定时器中断抢占；真正的跨UEV仍由写后UIF检测兜底。 */
         if (pending_phase==PWM_WAIT_CAL_WRITE) {
-            bool window_ok=pending_cal_point<BOARD_DQ_CAL_POINTS && cal_duty_is_allowed(pending_cal_duty)
+            bool window_ok=pending_cal_point<BOARD_DQ_CAL_POINTS
                 && board_output_is_ready() && (TIM1->BDTR & TIM_BDTR_MOE)!=0u
                 && motor_runtime_current_is_active(pending_generation) && TIM1->CNT<=1200u;
             if (window_ok) {
-                TIM1->CCR1=pending_cal_duty;TIM1->CCR2=pending_cal_duty;TIM1->CCR3=pending_cal_duty;
+                uint16_t duty=calibration_duty[pending_cal_point];
+                TIM1->CCR1=duty;TIM1->CCR2=duty;TIM1->CCR3=duty;
             }
             if (!window_ok || (TIM1->SR & TIM_SR_UIF)!=0u) {
 #if BOARD_DQ_CURRENT_LOOP
@@ -312,7 +283,7 @@ void TIM1_UP_IRQHandler(void)
 #endif
                 motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
             } else {
-                pending_phase=PWM_IDLE;shadow_preloaded=pending_cal_duty;shadow_waiting=true;
+                pending_phase=PWM_IDLE;shadow_preloaded=calibration_duty[pending_cal_point];shadow_waiting=true;
                 TIM1->DIER |= TIM_DIER_UIE; /* 仅观察下一自然UEV，输出事务仍用原代次。 */
             }
         } else

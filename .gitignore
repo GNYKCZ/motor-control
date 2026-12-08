@@ -37,6 +37,9 @@ Listings/
 *.build_log.htm
 *.dep
 
+# Board-specific fitted calibration table
+/firmware/stm32f103/board/joint_cogging_table.h
+
 # Machine-specific IDE state; keep shared project files tracked.
 *.uvopt
 *.uvoptx

@@ -3,6 +3,7 @@
 /** 固定零矢量诊断记录实现：写入只在ADC完成IRQ与明确的启动阶段，导出只在前台。
  * 本模块不读外设寄存器、不改PWM/MOE/门限/期限，也不把记录成功当作保护前提。
  * 非固定零矢量诊断构建不占用记录RAM，也不输出P1T帧。 */
+#include "serial_frame.h"
 #include "diag_trace.h"
 #include "board_config.h"
 #include "board_io.h"
@@ -189,25 +190,14 @@ bool diag_trace_pending(void)
     return true;
 }
 
-static uint16_t crc_byte(uint16_t crc,uint8_t byte)
-{
-    crc^=(uint16_t)byte<<8;
-    for (unsigned i=0u;i<8u;++i) { crc=(uint16_t)((crc & 0x8000u) ? (crc<<1)^0x1021u : (uint32_t)crc<<1); }
-    return crc;
-}
 static void word(uint32_t value)
 {
-    static const char hex[]="0123456789ABCDEF";
-    for (unsigned j=0u;j<8u;++j) { line[line_length++]=hex[(value>>(28u-4u*j))&15u]; }
+    for (unsigned j=0u;j<8u;++j) { line[line_length++]=serial_hex_digit(value,28u-4u*j); }
     line[line_length++]=',';
 }
 static bool send_line(void)
 {
-    uint16_t crc=0xffffu;
-    for (unsigned i=0u;i<line_length;++i) { crc=crc_byte(crc,(uint8_t)line[i]); }
-    static const char hex[]="0123456789ABCDEF";
-    for (unsigned j=0u;j<4u;++j) { line[line_length++]=hex[(crc>>(12u-4u*j))&15u]; }
-    line[line_length++]='\r';line[line_length++]='\n';
+    line_length=serial_finish_line(line,line_length);
     return board_start_serial_write(line,line_length);
 }
 

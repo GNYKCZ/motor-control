@@ -103,6 +103,7 @@ def capture_session(connection, output, metadata, before=2.0, after=2.0, status_
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port")
+    parser.add_argument("--baud", type=int, choices=(115200, 230400), default=115200)
     parser.add_argument("--output", type=Path)
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--stop-seq", type=lambda value: int(value, 0), help="显式发送一次新序号STOP；不代表独立急停")
@@ -139,7 +140,7 @@ def main():
         parser.error("现场串口需要pyserial3.5；无--port的预览不需要该依赖")
     if serial.__version__ != "3.5":
         parser.error("需要pyserial3.5")
-    connection = serial.Serial(port=None, baudrate=115200, timeout=0.05, write_timeout=0.25)
+    connection = serial.Serial(port=None, baudrate=args.baud, timeout=0.05, write_timeout=0.25)
     connection.dtr = False
     connection.rts = False
     connection.port = args.port
@@ -148,7 +149,7 @@ def main():
         result = capture_session(connection, args.output,
                                  {"source_kind": "unverified_capture", "source": args.port,
                                   "firmware_sha": args.firmware_sha, "board": args.board,
-                                  "motor": args.motor, "supply": args.supply, "baud": 115200},
+                                  "motor": args.motor, "supply": args.supply, "baud": args.baud},
                                  args.before, args.after, args.status_seq, stop_seq=args.stop_seq,
                                  zero_status_seq=args.zero_status_seq, zero_restart_seq=args.zero_restart_seq)
         print(json.dumps(result, ensure_ascii=False))

@@ -50,10 +50,10 @@ def parse_line(raw):
         from dq_report import parse_device
         return parse_device(raw)
     if raw.startswith(b"FW1,"):
-        match=re.fullmatch(rb"FW1,([0-9]{2}-[0-9]{2}-[0-9]{2}),(SELECT_PA12_SHORT_LOW225_LONG800MS_HIGH250_RELEASE|ALIGN_POS|ALIGN_NEG|SCAN_POS|SCAN_NEG|GATE_TEST|PULSE_V_TEST|SINGLE_U|DQ_VEC0|DQ_VEC0_CAL4|DQ_VEC0_CAL4_REF_SHADOW_1NF|DQ_VEC0_CAL4_REF_SHADOW_10NF_INVALID|DQ_VEC0_CAL4_REF_SHADOW_10NF_LOW225|DQ_VEC0_CAL4_REF_SHADOW_10NF_HIGH250|DQ_VEC0_CAL4_REF_SHADOW_10NF|DQ_VEC0_LOW225|DQ_VEC0_HIGH250|DQ_VEC0_INVALID|DQ_REF_ZERO_10NF_HIGH250|DQ_REF_ZERO_10NF_ADC250|DQ_REF_Q20_10NF_ADC250|DQ_REF_Q20_KP1_10NF_ADC250|DQ_ZERO)\r\n",raw)
+        match=re.fullmatch(rb"FW1,([0-9]{2}-[0-9]{2}-[0-9]{2}(?:-[0-9]+)?),(SELECT_PA12_SHORT_LOW225_LONG800MS_HIGH250_RELEASE|ALIGN_POS|ALIGN_NEG|SCAN_POS|SCAN_NEG|GATE_TEST|PULSE_V_TEST|SINGLE_U|DQ_VEC0|DQ_VEC0_CAL4|DQ_VEC0_CAL4_REF_SHADOW_1NF|DQ_VEC0_CAL4_REF_SHADOW_10NF_INVALID|DQ_VEC0_CAL4_REF_SHADOW_10NF_LOW225|DQ_VEC0_CAL4_REF_SHADOW_10NF_HIGH250|DQ_VEC0_CAL4_REF_SHADOW_10NF|DQ_VEC0_LOW225|DQ_VEC0_HIGH250|DQ_VEC0_INVALID|DQ_REF_ZERO_10NF_HIGH250|DQ_REF_ZERO_10NF_ADC250|DQ_REF_Q20_10NF_ADC250|DQ_REF_Q20_KP1_10NF_ADC250|DQ_REF_Q20_KI300_10NF_ADC250|DQ_REF_Q20_KI250_10NF_ADC250|DQ_REF_Q60_REV(?:_KI500)?_ADC250|DQ_REF_SPEED_10NF_ADC250|DQ_REF_POSITION_10NF_ADC250|DQ_REF_FRF|JOINT_PI|JOINT_PI_ESO|JOINT_MPC_ESO|JOINT_COGGING_SCAN|JOINT_COGGING_FF|DQ_ZERO|DQ_POS40|DQ_NEG40)\r\n",raw)
         if not match:
             raise ValueError("firmware banner layout mismatch")
-        day,hour,minute=map(int,match[1].split(b"-"))
+        day,hour,minute=map(int,match[1].split(b"-")[:3])
         if not 1<=day<=31 or hour>23 or minute>59:
             raise ValueError("firmware banner date/time range")
         return {"format":"FW1","version":match[1].decode(),"mode":match[2].decode(),"diagnostic_only":True}
@@ -373,6 +373,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--input", type=Path)
     source.add_argument("--port")
+    parser.add_argument("--baud", type=int, choices=(115200, 230400), default=115200)
     parser.add_argument("--kind", choices=["synthetic", "unverified_capture"], required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--firmware-sha", required=True)
@@ -390,7 +391,7 @@ def main():
     if args.kind == "unverified_capture" and int(args.firmware_sha,16) == 0:
         parser.error("现场采集必须填写真实完整固件SHA，不能用合成零值")
     metadata = {"source_kind": args.kind, "firmware_sha": args.firmware_sha, "board": args.board,
-                "motor": args.motor, "supply": args.supply, "source": str(args.input or args.port), "baud": 115200}
+                "motor": args.motor, "supply": args.supply, "source": str(args.input or args.port), "baud": args.baud}
     if args.input:
         with args.input.open("rb") as stream:
             info = save_chunks(iter(lambda: stream.read(1024), b""), args.output, metadata)
@@ -402,7 +403,7 @@ def main():
         metadata["pyserial_version"] = serial.__version__
         if serial.__version__ != "3.5":
             parser.error("现场入口固定pyserial3.5，请先核对环境版本")
-        connection = serial.Serial(port=None, baudrate=115200, timeout=0.2)
+        connection = serial.Serial(port=None, baudrate=args.baud, timeout=0.2)
         connection.dtr = False; connection.rts = False; connection.port = args.port
         connection.open()
         try:

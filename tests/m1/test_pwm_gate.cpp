@@ -278,7 +278,6 @@ int main()
     pwm_tim1.SR.value|=TIM_SR_CC4IF;advancing_ticks=4u;TIM1_CC_IRQHandler();advancing_ticks=0u;
     check_closed();CHECK(status().fault_flags & MOTOR_FAULT_START_WINDOW);
     reset();
-    CHECK(motor_runtime_output_profile_count()==1u);
     open_window();check_closed();CHECK(status().state==MOTOR_RUNTIME_DISABLED);
     // 生产profile不可经API调用，只有原始PA12电平的新完整手势可到达。
     fixed_angle=true;
@@ -635,7 +634,6 @@ int main()
 #endif
     std::puts(BOARD_ALIGNMENT_MODE ? "PASS production alignment: two applied points, preset side, 420ms bound, one gesture, SSI window and current/position/submit/Break/STOP checks; no hardware" : "PASS production scan: seven applied points, fixed direction, explicit zero, bounded statistics/current trip; no hardware");
 #else
-    CHECK(motor_runtime_output_profile_count()==1u);
     CHECK(motor_runtime_arm(1u));CHECK(motor_runtime_pulse());
     CHECK(!(pwm_tim1.BDTR.value & TIM_BDTR_MOE));
     open_window();CHECK(status().state==MOTOR_RUNTIME_ACTIVE && enables==1u && early_enables==0u);

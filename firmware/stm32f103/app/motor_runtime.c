@@ -25,7 +25,7 @@ static const pwm_profile_t test_profile = {{100u,200u,300u,40u},10000u,1000u};
 /* 四点标定：启动预装0%，动作内按时间逐点切到30/50/70%，每点20ms。 */
 static const pwm_profile_t local_profile = {{BOARD_DQ_CAL_DUTY_0,BOARD_DQ_CAL_DUTY_0,BOARD_DQ_CAL_DUTY_0,144u},3000u,BOARD_DQ_CAL_DURATION_US};
 #else
-static const pwm_profile_t local_profile = {{900u,900u,900u,144u},3000u,270000u};
+static const pwm_profile_t local_profile = {{900u,900u,900u,144u},3000u,BOARD_DQ_ACTION_US+20000u};
 #endif
 #elif BOARD_SINGLE_U
 static const pwm_profile_t local_profile = {{900u,0u,0u,144u},3000u,420000u};
@@ -55,23 +55,13 @@ static unsigned button_phase; /**< 0等稳定释放，1READY，2PRESSED；spent�
 static uint32_t button_last_us, button_changed_us, still_since_us;
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
 /* 四点标定：三相同占空比，只引入共模相关的测量偏移；顺序固定0/30/50/70%。 */
-static const uint16_t calibration_duty[BOARD_DQ_CAL_POINTS]={
-    BOARD_DQ_CAL_DUTY_0,BOARD_DQ_CAL_DUTY_30,BOARD_DQ_CAL_DUTY_50,BOARD_DQ_CAL_DUTY_70};
+static const uint16_t calibration_duty[BOARD_DQ_CAL_POINTS] = BOARD_DQ_CAL_DUTIES;
 static unsigned calibration_point; /**< 已请求生效的点下标；只允许逐点前进，不跳点。 */
 #endif
 static uint16_t position_previous;
 static int32_t position_count, still_min, still_max, action_origin;
 static const pwm_profile_t *output_profile;
 static uint32_t output_generation, arm_deadline_us, pulse_deadline_us;
-
-unsigned motor_runtime_output_profile_count(void)
-{
-#ifdef MOTOR_GATE_TEST_PROFILES
-    return 1u;
-#else
-    return 1u; /* 唯一本地固定实验profile，不接受串口参数或动态注册。 */
-#endif
-}
 
 static motor_status_t runtime_status; /**< 唯一生命周期所有者，所有共享访问持短锁。 */
 
@@ -86,6 +76,9 @@ static bool has_received_sample; /**< 是否收到过完整包；不能用会回
 static feedback_state_t feedback_state; /**< 只由前台init/poll写；IRQ从不复制或计算该大状态。 */
 static feedback_sample_t feedback_mailbox; /**< 单槽值交接；所有访问持runtime短临界区。 */
 static bool feedback_pending;
+#if BOARD_SPEED_LOOP
+static float direct_speed_rad_s; /**< main发布单精度副本，ADC只搬运，避免实时路径做double转换。 */
+#endif
 static bool feedback_has_raw; /**< 首个有效原始帧建立基线，不要求ADC与encoder序号相等。 */
 static uint32_t feedback_raw_sequence;
 static uint32_t feedback_adc_sequence;
@@ -208,7 +201,6 @@ void motor_runtime_init(void)
     motor_status_t initial_status = {0};
     runtime_status = initial_status;
     runtime_status.state = MOTOR_RUNTIME_BOOT;
-    runtime_status.pwm_is_permanently_blocked = motor_runtime_output_profile_count()==0u;
     last_action=(motor_action_t){0}; button_spent=false; button_phase=0u; button_seen=false;
     zero_began_us=0u; zero_ended_us=0u;
     zero_explicit=false;
@@ -434,8 +426,8 @@ static void scan_step_sample(const motor_sample_t *sample)
     if ((int32_t)(board_get_time_us()-pulse_deadline_us)>=0) {
         scan_capture.reason=9u; motor_runtime_latch_fault(MOTOR_FAULT_CALIBRATION); return;
     }
-    int32_t du=(int32_t)sample->raw_current_u_count*512-(int32_t)runtime_status.estimated_offset.sum_u_count;
-    int32_t dv=(int32_t)sample->raw_current_v_count*512-(int32_t)runtime_status.estimated_offset.sum_v_count;
+    int32_t du=(int32_t)sample->raw_current_u_count*(int32_t)SENSOR_OFFSET_SAMPLE_COUNT-(int32_t)runtime_status.estimated_offset.sum_u_count;
+    int32_t dv=(int32_t)sample->raw_current_v_count*(int32_t)SENSOR_OFFSET_SAMPLE_COUNT-(int32_t)runtime_status.estimated_offset.sum_v_count;
     const int32_t current_limit=BOARD_SINGLE_U ? 1280*512 : 256*512;
     if (sample->raw_current_u_count==0u || sample->raw_current_u_count==4095u
         || sample->raw_current_v_count==0u || sample->raw_current_v_count==4095u
@@ -513,7 +505,7 @@ static bool calibration_advance(uint32_t elapsed_us)
         return false;
     }
     if (point!=calibration_point+1u
-        || !board_set_cal_duty(calibration_duty[point],output_generation,point)) {
+        || !board_set_cal_duty(output_generation,point)) {
         motor_runtime_latch_fault(MOTOR_FAULT_DEVICE);
         return false;
     }
@@ -521,18 +513,6 @@ static bool calibration_advance(uint32_t elapsed_us)
     return true;
 }
 #endif
-
-uint16_t motor_runtime_calibration_duty(uint32_t elapsed_us)
-{
-#if BOARD_DQ_VECTOR_DIAGNOSTIC
-    unsigned point=(unsigned)(elapsed_us/BOARD_DQ_CAL_POINT_US);
-    if (point>=BOARD_DQ_CAL_POINTS) { point=BOARD_DQ_CAL_POINTS-1u; }
-    return calibration_duty[point];
-#else
-    (void)elapsed_us;
-    return 0u;
-#endif
-}
 
 /** ADC上下文：先重新验证帧/时序/序号，再维护静止窗与零偏候选、执行原始保护，最后才交接有效控制包；浮点反馈估算另在main。 */
 void motor_runtime_handle_sample(const motor_sample_t *sample)
@@ -612,7 +592,13 @@ void motor_runtime_handle_sample(const motor_sample_t *sample)
             if (position_count<still_min) { still_min=position_count; }
             if (position_count>still_max) { still_max=position_count; }
             if (still_max-still_min>=16) {
-                if (zero_explicit) { motor_runtime_stop_offset(false); }
+                if (zero_explicit) {
+                    motor_runtime_stop_offset(false);
+                    if (BOARD_JOINT_MODE && runtime_status.state==MOTOR_RUNTIME_DISABLED) {
+                        /* 保留统计，移动后的关节启动必须重新采零。 */
+                        runtime_status.offset_is_aborted=true;
+                    }
+                }
                 still_since_us=sample->current_completed_us;
                 if (runtime_status.state!=MOTOR_RUNTIME_STARTING && runtime_status.state!=MOTOR_RUNTIME_ACTIVE) {
                     position_count=0;
@@ -620,8 +606,8 @@ void motor_runtime_handle_sample(const motor_sample_t *sample)
                 still_min=position_count; still_max=position_count;
             }
             if ((runtime_status.state==MOTOR_RUNTIME_STARTING || runtime_status.state==MOTOR_RUNTIME_ACTIVE)
-                && (position_count-action_origin>=(BOARD_DQ_CURRENT_LOOP ? 256 : (BOARD_SCAN_ENABLED ? 4000 : 46))
-                    || position_count-action_origin<=-(BOARD_DQ_CURRENT_LOOP ? 256 : (BOARD_SCAN_ENABLED ? 4000 : 46)))) {
+                && (position_count-action_origin>=(BOARD_DQ_CURRENT_LOOP ? BOARD_DQ_POSITION_LIMIT_COUNT : (BOARD_SCAN_ENABLED ? 4000 : 46))
+                    || position_count-action_origin<=-(BOARD_DQ_CURRENT_LOOP ? BOARD_DQ_POSITION_LIMIT_COUNT : (BOARD_SCAN_ENABLED ? 4000 : 46)))) {
 #if BOARD_DQ_CURRENT_LOOP
                 current_loop_capture_trip(6u,sample,position_count-action_origin);
 #endif
@@ -639,15 +625,18 @@ void motor_runtime_handle_sample(const motor_sample_t *sample)
 #endif
 #if BOARD_DQ_CURRENT_LOOP
     if (is_valid && runtime_status.state==MOTOR_RUNTIME_ACTIVE) {
-        int32_t du=(int32_t)sample->raw_current_u_count*512-(int32_t)runtime_status.estimated_offset.sum_u_count;
-        int32_t dv=(int32_t)sample->raw_current_v_count*512-(int32_t)runtime_status.estimated_offset.sum_v_count;
+        int32_t du=(int32_t)sample->raw_current_u_count*(int32_t)SENSOR_OFFSET_SAMPLE_COUNT-(int32_t)runtime_status.estimated_offset.sum_u_count;
+        int32_t dv=(int32_t)sample->raw_current_v_count*(int32_t)SENSOR_OFFSET_SAMPLE_COUNT-(int32_t)runtime_status.estimated_offset.sum_v_count;
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
         /* 诊断构建用103mA小电流线暴露异常。 */
-        const int32_t current_limit=128*512;
+        const int32_t current_limit=128*(int32_t)SENSOR_OFFSET_SAMPLE_COUNT;
+#elif defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 2
+        /* U/V 与推算 W 的原始计数独立于 REF 补偿，620 count 约 0.50 A。 */
+        const int32_t current_limit=620*(int32_t)SENSOR_OFFSET_SAMPLE_COUNT;
 #else
         /* 闭环构建是硬件保护，不是实验诊断线：1500 count≈1.21A(约80%额定)，
          * 避免补偿后的PI过渡过冲被小电流门限误判。 */
-        const int32_t current_limit=1500*512;
+        const int32_t current_limit=1500*(int32_t)SENSOR_OFFSET_SAMPLE_COUNT;
 #endif
         if (!offset_is_continuous || du>current_limit || du< -current_limit || dv>current_limit || dv< -current_limit
 #if !BOARD_DQ_VECTOR_DIAGNOSTIC
@@ -664,14 +653,29 @@ void motor_runtime_handle_sample(const motor_sample_t *sample)
             current_loop_capture_trip(why,sample,detail);
             motor_runtime_latch_fault(MOTOR_FAULT_EXPERIMENT);
         } else if (BOARD_DQ_VECTOR_DIAGNOSTIC ? (int32_t)(sample->current_completed_us-pulse_deadline_us)>=0
-                   : sample->current_completed_us-last_action.started_us>=250000u) {
+                   : sample->current_completed_us-last_action.started_us>=BOARD_DQ_ACTION_US) {
             last_action.reason=MOTOR_ACTION_DURATION;motor_runtime_stop();
         } else {
 #if BOARD_DQ_VECTOR_DIAGNOSTIC
-            /* 点推进只由已通过校验的样本时间驱动；失败时latch_fault已撤销代次，随后queue会被拒。 */
-            (void)calibration_advance(sample->current_completed_us-last_action.started_us);
+            if (calibration_advance(sample->current_completed_us-last_action.started_us))
 #endif
-            current_loop_queue(sample);
+            {
+                const current_loop_context_t context = {
+                    .started_us = last_action.started_us,
+#if BOARD_SPEED_LOOP
+                    .speed_rad_s = direct_speed_rad_s,
+                    .speed_midpoint_us = runtime_status.feedback.midpoint_us,
+                    .speed_dt_us = runtime_status.feedback.dt_us,
+#endif
+#if BOARD_POSITION_LOOP || BOARD_JOINT_MODE
+                    .position_count = (int16_t)(position_count - action_origin),
+#endif
+#if BOARD_DQ_VECTOR_DIAGNOSTIC
+                    .commanded_duty = calibration_duty[calibration_point],
+#endif
+                };
+                current_loop_queue(sample, &context);
+            }
         }
     }
 #endif
@@ -725,6 +729,9 @@ void motor_runtime_poll_feedback(void)
     /* 中断保持开放；有界历史更新及double运算全部在前台，IRQ不访问算法状态。 */
     feedback_result_t result;
     bool valid = feedback_step(&feedback_state, input, &result);
+#if BOARD_SPEED_LOOP
+    float speed_rad_s = (float)result.direct_speed_rad_s;
+#endif
     previous_mask = board_enter_critical();
     if (input_is_monitored()) {
         /* RV-001：必须以发布时的设备当前时间检查。ADC停更时最后一帧时间也停住，
@@ -745,6 +752,9 @@ void motor_runtime_poll_feedback(void)
             motor_runtime_latch_fault((motor_fault_t)runtime_status.fault_flags);
         } else {
             runtime_status.feedback = result;
+#if BOARD_SPEED_LOOP
+            direct_speed_rad_s = speed_rad_s;
+#endif
             runtime_status.feedback_sequence = input.sequence;
             runtime_status.feedback_completed_us = input.read_completed_us;
             runtime_status.feedback_raw_count = input.raw_angle_count;
@@ -769,10 +779,9 @@ bool motor_runtime_read_status(motor_status_t *status)
     return true;
 }
 
-bool motor_runtime_read_log(motor_log_snapshot_t *snapshot)
+/* 已持锁，供独立日志和复合快照使用。 */
+static void copy_log_locked(motor_log_snapshot_t *snapshot)
 {
-    if (snapshot == NULL) { return false; }
-    uint32_t previous_mask = board_enter_critical();
     snapshot->state = runtime_status.state;
     snapshot->fault_flags = runtime_status.fault_flags;
     snapshot->sequence = runtime_status.sample.sequence;
@@ -787,6 +796,13 @@ bool motor_runtime_read_log(motor_log_snapshot_t *snapshot)
     snapshot->feedback_overruns = runtime_status.feedback_overruns;
     snapshot->feedback_max_us = runtime_status.feedback_poll_max_us;
     snapshot->mailbox_max_us = runtime_status.mailbox_wait_max_us;
+}
+
+bool motor_runtime_read_log(motor_log_snapshot_t *snapshot)
+{
+    if (snapshot == NULL) { return false; }
+    uint32_t previous_mask = board_enter_critical();
+    copy_log_locked(snapshot);
     board_leave_critical(previous_mask);
     return true;
 }
@@ -831,10 +847,10 @@ bool motor_runtime_read_reply(motor_log_snapshot_t *status, motor_action_t *acti
 {
     if (status==NULL || action==NULL) { return false; }
     uint32_t mask=board_enter_critical();
-    bool valid=motor_runtime_read_log(status);
+    copy_log_locked(status);
     *action=last_action;
     board_leave_critical(mask);
-    return valid;
+    return true;
 }
 
 /** 与PA12共用同一资格判断；自动准备不能另设较宽的零偏门槛。调用者持锁。 */
@@ -845,7 +861,7 @@ static bool zero_is_ready(void)
         && current_loop_is_ready()
 #endif
         && zero_explicit && !runtime_status.offset_is_aborted
-        && runtime_status.estimated_offset.accepted_count==512u
+        && runtime_status.estimated_offset.accepted_count==SENSOR_OFFSET_SAMPLE_COUNT
         && runtime_status.estimated_offset.minimum_u_count>64u
         && runtime_status.estimated_offset.maximum_u_count<4031u
         && runtime_status.estimated_offset.minimum_v_count>64u
@@ -874,6 +890,10 @@ void motor_runtime_poll_button(bool pressed, uint32_t now_us)
     if (now_us-button_last_us<1000u) { board_leave_critical(mask); return; }
     button_last_us=now_us;
     if (pressed!=button_raw) { button_raw=pressed; button_changed_us=now_us; }
+    if (BOARD_JOINT_MODE && ((button_phase==1u && pressed) || button_phase==2u) && !zero_is_ready()) {
+        /* 等完整松开再接收下一次新按键，丢弃这个已失效的手势。 */
+        button_phase=0u;
+    }
     if (now_us-button_changed_us>=20000u) {
         if (button_phase==0u && !pressed) { button_phase=1u; }
         else if (button_phase==1u && pressed) { button_phase=2u; }
@@ -919,15 +939,13 @@ bool motor_runtime_restart_zero(void)
         runtime_status.offset_is_aborted=false; runtime_status.offset_rejected_count=0u;
         runtime_status.calibration_verified=false; zero_began_us=0u; zero_ended_us=0u;
         zero_explicit=true;
+        if (BOARD_JOINT_MODE) { button_phase=0u; }
     }
     board_leave_critical(mask); return allowed;
 }
 
-bool motor_runtime_read_zero(motor_log_snapshot_t *status, motor_zero_snapshot_t *zero)
+static void copy_zero_locked(motor_zero_snapshot_t *zero)
 {
-    if (status==NULL || zero==NULL) { return false; }
-    uint32_t mask=board_enter_critical();
-    bool valid=motor_runtime_read_log(status);
     zero->offset=runtime_status.estimated_offset;
     zero->began_us=zero_began_us; zero->ended_us=zero_ended_us;
     zero->profile_id=BOARD_SAMPLING_PROFILE_ID;
@@ -937,7 +955,16 @@ bool motor_runtime_read_zero(motor_log_snapshot_t *status, motor_zero_snapshot_t
         | (runtime_status.offset_is_aborted ? 2u : 0u)
         | (runtime_status.state==MOTOR_RUNTIME_DISABLED && runtime_status.fault_flags==0u && still_seen
            && board_get_time_us()-still_since_us>=250000u && input_data_are_valid() ? 4u : 0u));
-    board_leave_critical(mask); return valid;
+}
+
+bool motor_runtime_read_zero(motor_log_snapshot_t *status, motor_zero_snapshot_t *zero)
+{
+    if (status==NULL || zero==NULL) { return false; }
+    uint32_t mask=board_enter_critical();
+    copy_log_locked(status);
+    copy_zero_locked(zero);
+    board_leave_critical(mask);
+    return true;
 }
 
 bool motor_runtime_read_current(motor_log_snapshot_t *status, motor_zero_snapshot_t *zero,
@@ -945,15 +972,19 @@ bool motor_runtime_read_current(motor_log_snapshot_t *status, motor_zero_snapsho
 {
     if (status==NULL || zero==NULL || current==NULL) { return false; }
     uint32_t mask=board_enter_critical();
-    bool valid=motor_runtime_read_zero(status,zero);
+    copy_log_locked(status);
+    copy_zero_locked(zero);
     *current=current_capture;
-    board_leave_critical(mask); return valid;
+    board_leave_critical(mask);
+    return true;
 }
 
 bool motor_runtime_read_scan(motor_log_snapshot_t *status, motor_scan_snapshot_t *scan)
 {
     if (status==NULL || scan==NULL) { return false; }
     uint32_t mask=board_enter_critical();
-    bool valid=motor_runtime_read_log(status); *scan=scan_capture;
-    board_leave_critical(mask); return valid;
+    copy_log_locked(status);
+    *scan=scan_capture;
+    board_leave_critical(mask);
+    return true;
 }

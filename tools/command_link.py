@@ -29,6 +29,7 @@ def main():
     parser.add_argument("--motor")
     parser.add_argument("--supply")
     parser.add_argument("--seconds", type=float, default=1.0)
+    parser.add_argument("--baud", type=int, choices=(115200, 230400), default=115200)
     args = parser.parse_args()
     try:
         frame = make_command(args.seq, args.command)
@@ -51,14 +52,14 @@ def main():
         parser.error("现场串口入口需要pyserial3.5；默认显示命令不需要")
     if serial.__version__ != "3.5":
         parser.error("现场入口固定pyserial3.5")
-    connection = serial.Serial(port=None, baudrate=115200, timeout=0.05, write_timeout=0.25)
+    connection = serial.Serial(port=None, baudrate=args.baud, timeout=0.05, write_timeout=0.25)
     connection.dtr = False
     connection.rts = False
     connection.port = args.port
     connection.open()
     metadata = {"source_kind": "unverified_capture", "firmware_sha": args.firmware_sha,
                 "board": args.board, "motor": args.motor, "supply": args.supply,
-                "source": args.port, "baud": 115200, "command_hex": frame.hex(),
+                "source": args.port, "baud": args.baud, "command_hex": frame.hex(),
                 "requested_seq": args.seq, "command": args.command,
                 "command_sent": False, "tool_note": "one request; no automatic retry/arm/pulse"}
     try:

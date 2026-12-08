@@ -149,21 +149,37 @@ static float cc_sine(unsigned phase)
     if(remain)v+=(cc_quarter[index+1u]-v)*((float)remain*0.0625f);
     return quadrant>=2u ? -v : v;
 }
+#if defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 3
+static const float cc_integral_max_V = 6.0f;
+#else
+static const float cc_integral_max_V = 2.0f;
+#endif
+
 static bool cc_bounded_valid(current_control_state_t *state,current_control_config_t c,
     current_control_input_t x,current_control_output_t *output)
 {
+#if defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 3
+    const float reference_max_A = 0.8f, modulation_max = 0.722f, sample_max_A = 1.3f;
+#elif defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 2
+    const float reference_max_A = 0.25f, modulation_max = 0.26f, sample_max_A = 0.45f;
+#elif defined(BOARD_DQ_REFERENCE_MA) && BOARD_DQ_REFERENCE_MA == 60
+    const float reference_max_A = 0.06f, modulation_max = 0.1f, sample_max_A = 0.2f;
+#else
+    const float reference_max_A = 0.05f, modulation_max = 0.1f, sample_max_A = 0.2f;
+#endif
     if (output==NULL) { return false; }
     *output=(current_control_output_t){0};
     if (state==NULL || !cc_in_range(c.d.kp_V_per_A,0.0f,2.0f) || !cc_in_range(c.q.kp_V_per_A,0.0f,2.0f)
         || !cc_in_range(c.d.ki_V_per_A_s,0.0f,500.0f) || !cc_in_range(c.q.ki_V_per_A_s,0.0f,500.0f)
         || !cc_in_range(c.d.tracking_gain_per_s,0.0f,1000.0f) || !cc_in_range(c.q.tracking_gain_per_s,0.0f,1000.0f)
-        || !cc_in_range(c.reference_limit_A,0.001f,0.05f) || !cc_in_range(c.modulation_limit,0.001f,0.1f)
+        || !cc_in_range(c.reference_limit_A,0.001f,reference_max_A) || !cc_in_range(c.modulation_limit,0.001f,modulation_max)
         || !cc_in_range(c.minimum_dt_s,0.0001f,0.002f) || !cc_in_range(c.maximum_dt_s,c.minimum_dt_s,0.002f)
         || !cc_in_range(x.dt_s,c.minimum_dt_s,c.maximum_dt_s) || !cc_in_range(x.bus_voltage_V,9.0f,15.0f)
-        || !cc_in_range(x.current_u_A,-0.2f,0.2f) || !cc_in_range(x.current_v_A,-0.2f,0.2f)
+        || !cc_in_range(x.current_u_A,-sample_max_A,sample_max_A) || !cc_in_range(x.current_v_A,-sample_max_A,sample_max_A)
         || !cc_in_range(x.electrical_angle_rad,0.0f,6.2831853072f)
         || !cc_in_range(x.reference_d_A,-1.0f,1.0f) || !cc_in_range(x.reference_q_A,-1.0f,1.0f)
-        || !cc_in_range(state->integral_d_V,-2.0f,2.0f) || !cc_in_range(state->integral_q_V,-2.0f,2.0f)) { return false; }
+        || !cc_in_range(state->integral_d_V,-cc_integral_max_V,cc_integral_max_V)
+        || !cc_in_range(state->integral_q_V,-cc_integral_max_V,cc_integral_max_V)) { return false; }
     return true;
 }
 /** 共享单精度方程：测量投影→参考裁剪→比例+旧积分→dq联合圆限幅→三相中点注入→积分更新。积分含最终限幅电压的跟踪反馈，临时next全部合法才发布；板层仍需等UEV才采纳。 */
@@ -197,7 +213,8 @@ static bool cc_bounded_step(current_control_state_t *state,current_control_confi
         +c.d.tracking_gain_per_s*x.dt_s*(vd-y.requested_voltage_d_V),
         state->integral_q_V+c.q.ki_V_per_A_s*x.dt_s*eq
         +c.q.tracking_gain_per_s*x.dt_s*(vq-y.requested_voltage_q_V)};
-    if (!cc_in_range(next.integral_d_V,-2.0f,2.0f) || !cc_in_range(next.integral_q_V,-2.0f,2.0f)
+    if (!cc_in_range(next.integral_d_V,-cc_integral_max_V,cc_integral_max_V)
+        || !cc_in_range(next.integral_q_V,-cc_integral_max_V,cc_integral_max_V)
         || !cc_in_range(y.modulation.duty_u,0.0f,1.0f) || !cc_in_range(y.modulation.duty_v,0.0f,1.0f)
         || !cc_in_range(y.modulation.duty_w,0.0f,1.0f)) { return false; }
     y.modulation.is_valid=true;y.is_valid=true;*state=next;*output=y;return true;

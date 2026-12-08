@@ -3,6 +3,7 @@
 该脚本不证明硬件行为，不代替实际目标构建/主机测试/独立 Review。
 输入为本仓库已存在文件，输出为明确检查结果；失败立即非零退出，不修改项目。
 """
+import argparse
 import hashlib
 import json
 import re
@@ -22,6 +23,9 @@ def require(condition, message):
 
 def main():
     """检查实际存在、路径闭合、原字节哈希和文档链接，不读取参考目录/工具安装资料。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-only", action="store_true", help="只检查源码、Keil 清单和链接，适用于独立 Keil 构建")
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     firmware = root / "firmware/stm32f103"
     config=(firmware / "board/board_config.h").read_text(encoding="utf-8")
@@ -30,7 +34,7 @@ def main():
     require("Firmware version: "+version[1]+" |" in (firmware / "Core/Src/main.c").read_text(encoding="utf-8"),"main.c firmware version differs from serial version")
     project = json.loads((firmware / "project_sources.json").read_text(encoding="utf-8"))
     shared_files = {root / "control_core" / (name + suffix)
-                    for name in ("sensor_input", "feedback", "foc_math", "current_control") for suffix in (".c", ".h")}
+                    for name in ("sensor_input", "feedback", "foc_math", "current_control", "joint_control") for suffix in (".c", ".h")}
     shared_files.add(root / "control_core/ref_shadow.h")
     for relative in project["sources"] + project["includes"] + [project["startup"], project["scatter"]]:
         path = (firmware / relative).resolve()
@@ -45,9 +49,9 @@ def main():
     require(document.findtext(".//OutputName") == "m1_sampling", "MDK output name mismatch")
     require(document.findtext(".//LDads/ScatterFile") == "m1_sampling.sct", "MDK scatter mismatch")
     subprocess.run([sys.executable, str(root / "tools/generate_m1_mdk.py"), "--check"], check=True)
-    print(f"PASS source closure: {len(source_names)} C files + startup, firmware plus canonical sensor_input/feedback")
+    print(f"PASS source closure: {len(source_names)} C files + startup, firmware plus shared control core")
     dependency_files = list((root / "build/m1").glob("*.d"))
-    if dependency_files:
+    if dependency_files and not args.source_only:
         require(len(dependency_files) == len(source_names), "incomplete dependency evidence; rebuild target")
         build_evidence = json.loads((root / "build/m1/build_evidence.json").read_text(encoding="utf-8"))
         for name, expected_hash in build_evidence["inputs"].items():
@@ -97,7 +101,7 @@ def main():
                     "generated entry missing from linked image: " + name)
         print("PASS generated clock/peripheral entries, canonical sensor/feedback and PWM deadline/fault IRQs linked")
     host_evidence_file = root / "build/host_m1/test_evidence.json"
-    if host_evidence_file.exists():
+    if not args.source_only and host_evidence_file.exists():
         host_evidence = json.loads(host_evidence_file.read_text(encoding="utf-8"))
         require(host_evidence["exit_code"] == 0, "latest host software test did not pass")
         for name, expected_hash in host_evidence["source_sha256"].items():
@@ -107,7 +111,7 @@ def main():
                 "host test script changed after test")
         print("PASS current host-test source/header/script hashes match the saved PASS")
     sensor_evidence_file = root / "build/host_sensor_input/test_evidence.json"
-    if sensor_evidence_file.exists():
+    if not args.source_only and sensor_evidence_file.exists():
         sensor_evidence = json.loads(sensor_evidence_file.read_text(encoding="utf-8"))
         require(sensor_evidence["result"] == "PASS", "latest sensor/capture software test did not pass")
         for name, expected_hash in sensor_evidence["input_sha256"].items():
@@ -116,7 +120,7 @@ def main():
         print("PASS current sensor/capture test source, script, fixture and document hashes")
 
     command_evidence_file = root / "build/host_command/test_evidence.json"
-    if command_evidence_file.exists():
+    if not args.source_only and command_evidence_file.exists():
         command_evidence = json.loads(command_evidence_file.read_text(encoding="utf-8"))
         require(command_evidence["result"] == "PASS", "latest command/UART test did not pass")
         for name, expected_hash in command_evidence["input_sha256"].items():
@@ -177,7 +181,7 @@ def main():
     documents += [root / "docs/p1a2a_pwm_preparation.md", root / "docs/first_local_output.md", root / "docs/first_local_output_test20.md"]
     documents += [root / "docs/current_angle_calibration.md"]
     documents += [root / "docs/commutation_scan_design.md"]
-    documents += [root / "docs/electrical_zero_alignment_design.md", root / "docs/dq_current_loop.md"]
+    documents += [root / "docs/electrical_zero_alignment_design.md", root / "docs/dq_current_loop.md", root / "docs/joint_tracking.md"]
     checked_links = 0
     for path in documents:
         content = path.read_text(encoding="utf-8")

@@ -1,17 +1,30 @@
-/** 阅读定位：编译期实验边界的唯一集中入口：ARM默认REF/Q20、ADC250、一次250ms；host默认保持历史零参考以隔离回归。常量不等于硬件额定或已验证保护，变更物理边界需单独授权。
+/** 阅读定位：编译期实验边界的唯一集中入口：ARM默认REF Q20电流试验、ADC250、一次250ms；host默认保持历史零参考以隔离回归。常量不等于硬件额定或已验证保护，变更物理边界需单独授权。
  * 完整调用链、当前板测事实和文件地图见docs/code_reading_guide.md。 */
 /** 本批固定参数：来自板卡连接、STM32 配置和 MT6701 协议；配置值不等于实测值。
  * 输入：编译期常量；输出：board、runtime、测试共用同一约束；不持有动态状态。 */
 #ifndef BOARD_CONFIG_H
 #define BOARD_CONFIG_H
 
-#define BOARD_FIRMWARE_VERSION "30-20-04" /**< 2026-11-30 20:04，Asia/Shanghai；固件变更时更新。 */
+#define BOARD_FIRMWARE_VERSION "08-10-08" /**< 2026-12-08 10:08，Asia/Shanghai；固件变更时更新。 */
+#if defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 3
+/* 12 V 母线下 5 V 圆限幅，PWM 比较值以 900 为中心。 */
+#define BOARD_DQ_CCR_MIN 250u
+#define BOARD_DQ_CCR_MAX 1550u
+#elif defined(JOINT_PI_CURRENT_TEST) && JOINT_PI_CURRENT_TEST == 2
+/* 载波中心采样，1.8 V 圆限幅在 12 V 母线下对应 CCR 666..1134。 */
+#define BOARD_DQ_CCR_MIN 666u
+#define BOARD_DQ_CCR_MAX 1134u
+#elif defined(BOARD_DQ_REFERENCE_MA) && BOARD_DQ_REFERENCE_MA == 60
+/* 0.69 V 圆限幅对应 CCR 810..990。 */
+#define BOARD_DQ_CCR_MIN 810u
+#define BOARD_DQ_CCR_MAX 990u
+#else
 #define BOARD_DQ_CCR_MIN 848u
 #define BOARD_DQ_CCR_MAX 952u
-#define BOARD_DQ_CCR_COUNT (BOARD_DQ_CCR_MAX - BOARD_DQ_CCR_MIN + 1u)
+#endif
 #define BOARD_DEVICE_TIME_HZ 1000000u       /**< 设备时间：每 tick 为 1 us。 */
 #define BOARD_SAMPLING_PROFILE_ID 0x00030001u /**< 20kHz PWM、175us SSI/225us ADC、1kHz原始流；单U400ms配置。 */
-/* 正式ARM默认REF +20mA q指令电流闭环；历史host夹具显式测试旧流程，新夹具用-D启用本路径。 */
+/* ARM 默认使用 REF 电流闭环。历史 host 夹具显式选择构建模式。 */
 #ifndef BOARD_DQ_CURRENT_LOOP
 #if defined(__arm__) || defined(__ARM_ARCH)
 #define BOARD_DQ_CURRENT_LOOP 1
@@ -29,25 +42,160 @@
 #define BOARD_REF_CURRENT_LOOP 0
 #endif
 #endif
-#ifndef BOARD_REF_KP_MILLI
-#define BOARD_REF_KP_MILLI 1000 /**< B对照Kp=1V/A；500可重建原基线，Ki仍150。 */
+/* 默认只构建电流环。速度模式显式启用，位置模式自动接入速度环。 */
+#ifndef BOARD_POSITION_LOOP
+#define BOARD_POSITION_LOOP 0
 #endif
-#if BOARD_REF_KP_MILLI != 500 && BOARD_REF_KP_MILLI != 1000
-#error "Unsupported Kp comparison"
+#ifndef BOARD_SPEED_LOOP
+#define BOARD_SPEED_LOOP BOARD_POSITION_LOOP
 #endif
-#define BOARD_DQ_PROFILE_ID (BOARD_DQ_VECTOR_DIAGNOSTIC ? 0x00040005u : (BOARD_REF_CURRENT_LOOP ? (BOARD_DQ_REFERENCE_MA==20 ? (BOARD_REF_KP_MILLI==1000 ? 0x00040009u : 0x00040008u) : 0x00040007u) : 0x00040001u))
+/* 正式 Keil 目标选择轨迹实验。未声明此宏的既有构建仍使用原试验。 */
+#ifndef BOARD_JOINT_MODE
+#define BOARD_JOINT_MODE 0
+#endif
+#ifndef BOARD_CURRENT_FRF_HZ
+#define BOARD_CURRENT_FRF_HZ 0
+#endif
+#ifndef BOARD_JOINT_COGGING
+#define BOARD_JOINT_COGGING 0 /* 1：扫角采集，2：同轨迹应用已辨识的补偿表。 */
+#endif
+#if BOARD_CURRENT_FRF_HZ != 0 && BOARD_CURRENT_FRF_HZ != 20 && BOARD_CURRENT_FRF_HZ != 40 \
+    && BOARD_CURRENT_FRF_HZ != 100
+#error "Current frequency experiment supports 20, 40, or 100 Hz"
+#endif
+#if BOARD_CURRENT_FRF_HZ && (!BOARD_REF_CURRENT_LOOP || BOARD_JOINT_MODE || BOARD_SPEED_LOOP)
+#error "Current frequency experiment requires exclusive REF FOC"
+#endif
+#ifndef BOARD_JOINT_ESO
+#define BOARD_JOINT_ESO 2
+#endif
+#ifndef BOARD_JOINT_PULSE
+#define BOARD_JOINT_PULSE 0 /**< 0 无扰动，1 正脉冲，2 负脉冲。 */
+#endif
+#ifndef BOARD_JOINT_BOUNDARY
+#define BOARD_JOINT_BOUNDARY 0 /**< 仅用于无扰动 MPC 的独立制动工况。 */
+#endif
+#if BOARD_JOINT_COGGING < 0 || BOARD_JOINT_COGGING > 2 || \
+    (BOARD_JOINT_COGGING && (BOARD_JOINT_MODE != 1 || BOARD_JOINT_PULSE || BOARD_JOINT_BOUNDARY))
+#error "Cogging experiment requires cascaded PI and no injected disturbance or boundary profile"
+#endif
+#if BOARD_JOINT_MODE < 0 || BOARD_JOINT_MODE > 3 || BOARD_JOINT_ESO < 1 || BOARD_JOINT_ESO > 3 \
+    || BOARD_JOINT_PULSE < 0 || BOARD_JOINT_PULSE > 2 \
+    || (BOARD_JOINT_BOUNDARY != 0 && BOARD_JOINT_BOUNDARY != 1) \
+    || (BOARD_JOINT_BOUNDARY && (BOARD_JOINT_MODE != 3 || BOARD_JOINT_PULSE != 0))
+#error "Unsupported joint experiment configuration"
+#endif
+#if BOARD_JOINT_MODE && (!BOARD_REF_CURRENT_LOOP || BOARD_SPEED_LOOP)
+#error "Joint experiment requires REF FOC and exclusive ownership of the outer loop"
+#endif
+#if defined(JOINT_PI_CURRENT_TEST) && (JOINT_PI_CURRENT_TEST < 0 || JOINT_PI_CURRENT_TEST > 3 || \
+    (JOINT_PI_CURRENT_TEST && (BOARD_JOINT_MODE != 1 || BOARD_JOINT_PULSE || BOARD_JOINT_COGGING)))
+#error "Joint current comparison requires cascaded PI without disturbance or cogging injection"
+#endif
+#if BOARD_JOINT_MODE
+#include "joint_control.h"
+#endif
+#if BOARD_POSITION_LOOP && !BOARD_SPEED_LOOP
+#error "Position loop requires the speed loop"
+#endif
+#if defined(BOARD_DQ_REFERENCE_MA) && BOARD_DQ_REFERENCE_MA == 60
+#define BOARD_DQ_POSITION_LIMIT_COUNT 4096 /**< 空载电流换向试验，机械角 ±90°。 */
+#elif JOINT_PI_CURRENT_TEST == 3
+#define BOARD_DQ_POSITION_LIMIT_COUNT 683 /**< 关节轨迹试验，约 ±15°。 */
+#else
+#define BOARD_DQ_POSITION_LIMIT_COUNT 256
+#endif
+#if BOARD_JOINT_MODE
+#define BOARD_DQ_ACTION_US JOINT_ACTION_US
+#else
+#define BOARD_DQ_ACTION_US 250000u
+#endif
+#define BOARD_DQ_RAMP_US 25000u
+#if BOARD_POSITION_LOOP
+#define BOARD_POSITION_TARGET_COUNT 96   /**< 相对动作起点，14bit机械计数，约+2.11度。 */
+#define BOARD_POSITION_KP_PER_S 10.0f    /**< 位置误差rad -> 速度rad/s，初始参数。 */
+#if BOARD_POSITION_TARGET_COUNT <= 0 || BOARD_POSITION_TARGET_COUNT >= BOARD_DQ_POSITION_LIMIT_COUNT
+#error "Position step must fit within the existing movement limit"
+#endif
+#endif
+#define BOARD_SPEED_TARGET_MRAD_S 300
+#define BOARD_SPEED_IQ_LIMIT_A 0.020f
+#define BOARD_SPEED_KP_A_PER_RAD_S 0.050f
+#define BOARD_SPEED_KI_A_PER_RAD 0.0f /* 首次上板验证方向和 P 响应，积分初始为零。 */
 #ifndef BOARD_DQ_REFERENCE_MA
-#if (defined(__arm__) || defined(__ARM_ARCH)) && BOARD_REF_CURRENT_LOOP
+#if (defined(__arm__) || defined(__ARM_ARCH)) && BOARD_REF_CURRENT_LOOP && !BOARD_SPEED_LOOP && !BOARD_JOINT_MODE && !BOARD_CURRENT_FRF_HZ
 #define BOARD_DQ_REFERENCE_MA 20
 #else
 #define BOARD_DQ_REFERENCE_MA 0
 #endif
 #endif
+/* 无额外宏的 Q20 构建使用 Ki=300 候选。显式 Kp 继续构建原来 Ki=150 的对照。 */
+#ifndef BOARD_REF_KI
+#if (defined(__arm__) || defined(__ARM_ARCH)) && BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA == 20 && !defined(BOARD_REF_KP_MILLI)
+#define BOARD_REF_KI 300
+#else
+#define BOARD_REF_KI 150
+#endif
+#endif
+#ifndef BOARD_REF_KP_MILLI
+#define BOARD_REF_KP_MILLI 500
+#endif
+#if BOARD_REF_KP_MILLI != 500 && BOARD_REF_KP_MILLI != 1000
+#error "Unsupported Kp comparison"
+#endif
+#if BOARD_SPEED_LOOP && (!BOARD_REF_CURRENT_LOOP || BOARD_DQ_REFERENCE_MA != 0)
+#error "Speed experiment requires REF feedback and no fixed current reference"
+#endif
+#if BOARD_JOINT_MODE && (BOARD_DQ_REFERENCE_MA != 0 || BOARD_REF_KI != 150 || BOARD_REF_KP_MILLI != 500)
+#error "Joint experiment requires the shared zero-fixed-reference Kp=0.5 Ki=150 current loop"
+#endif
+#if BOARD_REF_KI != 150 && (!BOARD_REF_CURRENT_LOOP || BOARD_SPEED_LOOP || BOARD_REF_KP_MILLI != 500 \
+    || !((BOARD_REF_KI == 250 && (BOARD_DQ_REFERENCE_MA == 20 || BOARD_DQ_REFERENCE_MA == 60)) \
+         || (BOARD_REF_KI == 300 && BOARD_DQ_REFERENCE_MA == 20) \
+         || (BOARD_REF_KI == 500 && BOARD_DQ_REFERENCE_MA == 60)))
+#error "Unsupported Ki for fixed current experiment"
+#endif
+#if BOARD_DQ_REFERENCE_MA == 60 && BOARD_REF_KI != 250 && BOARD_REF_KI != 500
+#error "Q60 reversal requires a defined comparison gain"
+#endif
+#if BOARD_CURRENT_FRF_HZ && (BOARD_DQ_REFERENCE_MA != 0 || BOARD_REF_KI != 150 || BOARD_REF_KP_MILLI != 500)
+#error "Current frequency experiment requires the common Kp=0.5 Ki=150 current regulator"
+#endif
+#if BOARD_CURRENT_FRF_HZ
+#define BOARD_DQ_PROFILE_ID (0x00040400u + BOARD_CURRENT_FRF_HZ)
+#elif BOARD_JOINT_COGGING
+#define BOARD_DQ_PROFILE_ID (0x00040300u + BOARD_JOINT_COGGING)
+#elif JOINT_PI_CURRENT_TEST == 3
+#define BOARD_DQ_PROFILE_ID 0x00040504u
+#elif JOINT_PI_CURRENT_TEST
+#define BOARD_DQ_PROFILE_ID (0x00040500u + JOINT_PI_CURRENT_TEST)
+#elif BOARD_JOINT_MODE
+#define BOARD_DQ_PROFILE_ID (0x00040200u + 0x10u * BOARD_JOINT_BOUNDARY + BOARD_JOINT_MODE)
+#elif BOARD_POSITION_LOOP
+#define BOARD_DQ_PROFILE_ID 0x0004000Cu
+#elif BOARD_SPEED_LOOP
+#define BOARD_DQ_PROFILE_ID 0x0004000Au
+#elif BOARD_DQ_VECTOR_DIAGNOSTIC
+#define BOARD_DQ_PROFILE_ID 0x00040005u
+#elif BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA == 20 && BOARD_REF_KI == 300
+#define BOARD_DQ_PROFILE_ID 0x0004000Bu
+#elif BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA == 20 && BOARD_REF_KI == 250
+#define BOARD_DQ_PROFILE_ID 0x0004000Du
+#elif BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA == 60
+#define BOARD_DQ_PROFILE_ID (BOARD_REF_KI == 500 ? 0x0004000Fu : 0x0004000Eu)
+#elif BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA == 20
+#define BOARD_DQ_PROFILE_ID (BOARD_REF_KP_MILLI==1000 ? 0x00040009u : 0x00040008u)
+#elif BOARD_REF_CURRENT_LOOP
+#define BOARD_DQ_PROFILE_ID 0x00040007u
+#else
+#define BOARD_DQ_PROFILE_ID 0x00040001u
+#endif
 #if BOARD_DQ_VECTOR_DIAGNOSTIC && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_REFERENCE_MA != 0)
 #error "Fixed zero-vector diagnosis requires DQ infrastructure and zero reference"
 #endif
-#if BOARD_REF_CURRENT_LOOP && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_VECTOR_DIAGNOSTIC || (BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 20))
-#error "REF feedback requires DQ infrastructure, no vector diagnostic and zero or +20mA reference"
+#if BOARD_REF_CURRENT_LOOP && (!BOARD_DQ_CURRENT_LOOP || BOARD_DQ_VECTOR_DIAGNOSTIC || \
+    (BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 20 && BOARD_DQ_REFERENCE_MA != 60))
+#error "REF feedback requires DQ infrastructure, no vector diagnostic and a supported reference"
 #endif
 #if !BOARD_REF_CURRENT_LOOP && BOARD_DQ_REFERENCE_MA != 0 && BOARD_DQ_REFERENCE_MA != 40 && BOARD_DQ_REFERENCE_MA != -40
 #error "Only zero or separately arranged +/-40mA fixed experiments are supported"
@@ -67,6 +215,7 @@
 #define BOARD_DQ_CAL_DUTY_30 540u   /**< 30%，ARR1800。 */
 #define BOARD_DQ_CAL_DUTY_50 900u   /**< 50%。 */
 #define BOARD_DQ_CAL_DUTY_70 1260u  /**< 70%。 */
+#define BOARD_DQ_CAL_DUTIES {BOARD_DQ_CAL_DUTY_0, BOARD_DQ_CAL_DUTY_30, BOARD_DQ_CAL_DUTY_50, BOARD_DQ_CAL_DUTY_70}
 #endif
 /* 外设时钟/ARR/RCR/比较值只由 m1_sampling.ioc 生成，不在本头复制第二套参数。 */
 #define BOARD_ENCODER_TRANSFER_LIMIT_US 40u /**< 24 bit / 1.125 MHz 约 21.34 us，40 us 为软件上限。 */

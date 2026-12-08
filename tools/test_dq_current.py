@@ -200,7 +200,9 @@ for reference,vector in (((0,1),) if shadow_only else ((0,1),(0,0),(40,0),(-40,0
   old_source=subprocess.check_output(['git','show','dc52c7022a9e5f5e64d3d1230acf9e1193544642:firmware/stm32f103/app/current_loop.c'],cwd=r,text=True)
   pattern=r'void current_loop_abort\(void\)\n\{.*?\n\}'
   old_abort=re.search(pattern,old_source,re.S)[0]
-  mutant=out/'old_abort.c';mutant.write_text(re.sub(pattern,lambda _:old_abort,(fw/'app/current_loop.c').read_text(encoding='utf-8'),count=1,flags=re.S),encoding='utf-8')
+  # 旧行为是反复安排动作头，状态类型适配当前模块后仍保留该行为。
+  old_abort_compatible=old_abort.replace('(current_control_state_t){0}', '(controller_state_t){0}')
+  mutant=out/'old_abort.c';mutant.write_text(re.sub(pattern,lambda _:old_abort_compatible,(fw/'app/current_loop.c').read_text(encoding='utf-8'),count=1,flags=re.S),encoding='utf-8')
   mutant_obj=out/'old_abort.o';run([gcc,'-std=c11',*flags,*define,'-c',mutant,'-o',mutant_obj])
   mutant_objects=[mutant_obj if obj.name.endswith('_current_loop.o') else obj for obj in objects]
   old_exe=out/'old_abort.exe';run([*cpp,r/'tests/m1/test_dq_current.cpp',board,*mutant_objects,'-Wl,--wrap=motor_runtime_poll_feedback','-lm','-o',old_exe])

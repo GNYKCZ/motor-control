@@ -44,6 +44,15 @@ def main():
             raise RuntimeError("gate test command failed")
         return text
 
+    def historical_runtime(revision):
+        source = subprocess.check_output(
+            ["git", "show", f"{revision}:firmware/stm32f103/app/motor_runtime.c"], cwd=root)
+        # 旧反例链接当前夹具。去掉仅填充已删除能力字段的赋值，保留待反证的采样行为。
+        obsolete = b"    runtime_status.pwm_is_permanently_blocked = motor_runtime_output_profile_count()==0u;\n"
+        if source.count(obsolete) != 1:
+            raise RuntimeError("historical runtime compatibility anchor mismatch")
+        return source.replace(obsolete, b"")
+
     try:
         run([gcc, "--version"])
         includes = [flag for directory in (model, fw / "board", fw / "app", root / "control_core") for flag in ("-I", directory)]
@@ -107,8 +116,7 @@ def main():
 
             if tag=="scan_forward":
                 old_window=output/"scan_window_old.c"
-                old_window.write_bytes(subprocess.check_output(["git","show",
-                    "2371c5b85d5fb538c63c091ffbcf5e78cec513a9:firmware/stm32f103/app/motor_runtime.c"],cwd=root))
+                old_window.write_bytes(historical_runtime("2371c5b85d5fb538c63c091ffbcf5e78cec513a9"))
                 old_window_obj=output/"scan_window_old.o"
                 run([gcc,"-std=c11",*flags,*define,"-c",old_window,"-o",old_window_obj])
                 old_window_exe=output/"scan_window_old.exe"
@@ -121,8 +129,7 @@ def main():
             if tag=="production":
                 # 带流RV-001：旧实现只看ADC完成时间，同一跨开门边界夹具必须失败。
                 old_runtime = output / "current_boundary_old.c"
-                old_source = subprocess.check_output(["git", "show",
-                    "7c41d93459dc0ac42a9fdbffeac51591fb794d60:firmware/stm32f103/app/motor_runtime.c"], cwd=root)
+                old_source = historical_runtime("7c41d93459dc0ac42a9fdbffeac51591fb794d60")
                 # 仅对齐本版V矢量；不改旧采集判据，确保仍命中跨开门边界反例。
                 old_runtime.write_bytes(old_source.replace(b"{{60u,0u,0u,434u}", b"{{0u,60u,0u,434u}"))
                 old_runtime_obj = output / "current_boundary_old.o"
@@ -169,6 +176,8 @@ def main():
                           "reset(0xffffd800u);CHECK(motor_runtime_arm(1u));")
         old = old.replace("timer_tick(301u);", "timer_tick(3001u);").replace("now_us+=301u;", "now_us+=3001u;")
         # 旧夹具早于PSC寄存器模型；明确补回其原PSC9配置，不改变故障/断言逻辑。
+        for obsolete in (0, 1):
+            old = old.replace(f"    CHECK(motor_runtime_output_profile_count()=={obsolete}u);\n", "")
         old=old.replace("pwm_tim1.ARR.value=1799u;", "pwm_tim1.PSC.value=9u;pwm_tim1.ARR.value=1799u;")
         current = (root / "tests/m1/test_pwm_gate.cpp").read_text(encoding="utf-8")
         anchor = "if (kind==2u) { TIM1_BRK_IRQHandler(); }"

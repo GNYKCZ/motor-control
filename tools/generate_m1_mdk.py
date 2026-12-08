@@ -85,7 +85,7 @@ def main():
                        "uC99": "1", "v6Lang": "3", "v6LangP": "3", "vShortEn": "0",
                        "vShortWch": "0", "v6Lto": "0", "v6WtE": "0"})
     fields(ET.SubElement(c_options, "VariousControls"), {
-        "MiscControls": "--target=arm-arm-none-eabi -mcpu=cortex-m3 -std=c11 -O2 -Wall -Wextra", "Define": "USE_HAL_DRIVER,STM32F103xB",
+        "MiscControls": "--target=arm-arm-none-eabi -mcpu=cortex-m3 -std=c11 -O2 -Wall -Wextra", "Define": ",".join(project["defines"]),
         "Undefine": "",
         "IncludePath": ";".join("../" + path for path in project["includes"])})
     assembly = ET.SubElement(arm, "Aads")

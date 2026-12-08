@@ -1,6 +1,8 @@
 # STM32 FOC 工程交接
 
-## 当前基线
+当前 Keil 工程选择独立 Q20 电流基线，Kp=0.5、Ki=150。速度和位置外环已接入，分别用编译选项启用并逐环整定。模式选择见[三环构建说明](speed_loop.md)。下文保留接入速度环前的 Q20 板端证据。
+
+## 接入速度环前的基线
 
 仓库 D:/FOC_Projects/motor-control，分支 work/issue-1-dq-current-loop。Keil 入口见 [m1_sampling.uvprojx](../firmware/stm32f103/MDK-ARM/m1_sampling.uvprojx)，用户本地 DAP 设置有未提交改动，应保留。整理版串口标识 15-14-27，默认 DQ_REF_Q20_10NF_ADC250，配置 40008。用 git status 和 git log 核对接手时实际状态。
 

@@ -4,6 +4,16 @@ from pathlib import Path
 
 HEADER='cfg ref count compute latency bench failed start sum_u sum_v zero pole_pairs fault reason'.split()
 TRIP='reason sequence t u v angle detail'.split()
+REF_SPEED_CFG = 0x4000A
+REF_KI300_CFG = 0x4000B
+REF_POSITION_CFG = 0x4000C
+REF_KI250_CFG = 0x4000D
+REF_REVERSAL_CFG = 0x4000E
+REF_REVERSAL_KI500_CFG = 0x4000F
+REVERSAL_GAINS = {REF_REVERSAL_CFG: 250, REF_REVERSAL_KI500_CFG: 500}
+MOTION_CFGS = (REF_SPEED_CFG, REF_POSITION_CFG)
+REF_Q20_CFGS = (0x40008, 0x40009, REF_KI300_CFG, REF_KI250_CFG)
+REF_FEEDBACK_CFGS = (0x40007, *MOTION_CFGS, *REF_Q20_CFGS, *REVERSAL_GAINS)
 POINT='index sequence t reference id iq vd vq compute latency limited angle duty raw_u raw_v'.split()
 TRACE_HEADER='version pre body total complete overflow frozen trip first freeze_reason freeze_sequence configs generation'.split()
 TRACE_TIMER='stage generation read cr1 cr2 ccmr1 ccmr2 ccer bdtr'.split()
@@ -30,7 +40,7 @@ def parse_device(raw):
     name=DEVICE_REASONS.get(r['reason'],'startup_gate_'+str(r['reason']))
     # 40007旧版本也用8/26表示固定时间窗；CRC本身不含FW1，不能臆猜历史版本。
     if r['cfg']==0x40007:name={8:'submit_cycle_or_legacy_window',26:'apply_cycle_or_legacy_window'}.get(r['reason'],name)
-    if r['cfg'] in (0x40008,0x40009):name={8:'submit_sample_cycle',26:'apply_wrong_uev'}.get(r['reason'],name)
+    if r['cfg'] in (*REF_Q20_CFGS, *MOTION_CFGS, *REVERSAL_GAINS):name={8:'submit_sample_cycle',26:'apply_wrong_uev'}.get(r['reason'],name)
     r.update(format='P1K1',reason_name=name,accepted=False)
     return r
 
@@ -39,8 +49,15 @@ def parse(raw):
         raise ValueError('DQ frame format')
     parts=raw[:-2].split(b',');keys=HEADER if parts[0]==b'P1D0' else (TRIP if parts[0]==b'P1E1' else POINT)
     if parts[0]==b'P1D1' and len(parts)==14:keys=POINT[:12]
-    live=parts[0]==b'P1D1' and len(parts)==len(POINT)+9
-    if live:keys=POINT+'ccr_u ccr_v ccr_w ref_u_0p1mA ref_v_0p1mA candidate_u_0p1mA candidate_v_0p1mA'.split()
+    position = parts[0] == b'P1D1' and len(parts) == len(POINT) + 12
+    speed = position or (parts[0] == b'P1D1' and len(parts) == len(POINT) + 10)
+    live = speed or (parts[0] == b'P1D1' and len(parts) == len(POINT) + 9)
+    if live:
+        keys = POINT + 'ccr_u ccr_v ccr_w ref_u_0p1mA ref_v_0p1mA candidate_u_0p1mA candidate_v_0p1mA'.split()
+        if speed:
+            keys.append('speed_centi_rad_s')
+        if position:
+            keys.extend(('position_count', 'speed_ref_mrad_s'))
     shadow=parts[0]==b'P1D1' and len(parts)==len(POINT)+7
     if shadow:keys=POINT+'applied_ccr ref_u_0p1mA ref_v_0p1mA candidate_u_0p1mA candidate_v_0p1mA'.split()
     if len(parts)!=len(keys)+2 or binascii.crc_hqx(raw[:-6],0xffff)!=int(parts[-1],16):raise ValueError('DQ width/CRC')
@@ -48,7 +65,10 @@ def parse(raw):
     for key in (('ref',) if result['format']=='P1D0' else (('detail',) if result['format']=='P1E1' else ('reference','id','iq','vd','vq'))):
         result[key]=signed(result[key])
     if live:
-        for key in keys[-4:]:result[key]=signed(result[key])
+        for key in keys[len(POINT) + 3:]:
+            result[key] = signed(result[key])
+        if speed and result['speed_centi_rad_s'] == -32768:
+            result['speed_centi_rad_s'] = None
         result['refmode']='feedback_assumed_10nF'
     if shadow:
         for key in keys[-4:]:result[key]=signed(result[key])
@@ -82,31 +102,107 @@ def analyze(header,points):
         calibration_verified=False,absolute_current_verified=False,electrical_zero_candidate_used_in_RAM=True,parameters_persisted=False,
         limits='1kHz nominal currents, p7/d+1/candidate zero; tracking does not prove zero or phase order; PWM is stopped before exporting')
 
+def check_ref_update(elapsed_us, latency_us):
+    """REF 的 ADC 样点应在下一次 1 kHz 自然更新生效，时标容差与板端一致。"""
+    next_update_us = (elapsed_us // 1000 + 1) * 1000
+    if not 0 < latency_us <= 1004 or abs(elapsed_us + latency_us - next_update_us) > 4:
+        raise ValueError("REF feedback wrong UEV cycle")
+
+
+REVERSAL_KNOTS = ((0, 0), (40000, 60), (60000, 60), (140000, -60),
+                  (155000, -60), (195000, 0), (250000, 0))
+
+
+def reversal_reference_mA(elapsed_us):
+    for (start, first), (end, last) in zip(REVERSAL_KNOTS, REVERSAL_KNOTS[1:]):
+        if elapsed_us <= end:
+            return first + (last - first) * (elapsed_us - start) / (end - start)
+    return 0
+
+
+def reversal_metrics(header, points):
+    if header["reason"] != 4 or header["fault"]:
+        return None
+    if len(points) != 250:
+        raise ValueError("Q60 complete action requires 250 samples")
+    timed_iq = [((p["t"] - header["start"]) & 0xffffffff, p["iq"]) for p in points]
+    crossing = next((t for i, (t, _) in enumerate(timed_iq[:-4])
+                     if t >= 100000 and all(q < 0 for _, q in timed_iq[i:i+5])), None)
+    settled = next((t for i, (t, _) in enumerate(timed_iq[:-9])
+                    if t >= 195000 and all(abs(q) <= 5 for _, q in timed_iq[i:i+10])), None)
+    zero_tail = [q for t, q in timed_iq if t >= 240000]
+    return {
+        "feedback_crossing_lag_ms": (crossing - 100000) / 1000 if crossing is not None else None,
+        "return_to_5mA_ms": (settled - 195000) / 1000 if settled is not None else None,
+        "zero_tail_mean_abs_mA": sum(map(abs, zero_tail)) / len(zero_tail) if zero_tail else None,
+        "iq_min_mA": min(q for _, q in timed_iq),
+        "iq_max_mA": max(q for _, q in timed_iq),
+        "voltage_limited_samples": sum(p["limited"] for p in points),
+    }
+
+
 def finish_block(header,points,trip):
     refmode={0x40004:'shadow_assumed_1nF',0x40005:'shadow_assumed_10nF',0x40006:'shadow_assumed_10nF'}.get(header['cfg'])
     if refmode and any(p.get('refmode')!='shadow' for p in points):raise ValueError('missing REF shadow fields')
-    if not refmode and header['cfg'] not in (0x40007,0x40008,0x40009) and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
-    if header['cfg'] in (0x40007,0x40008,0x40009):
+    if not refmode and header['cfg'] not in REF_FEEDBACK_CFGS and any('refmode' in p for p in points):raise ValueError('unexpected REF shadow fields')
+    if header['cfg'] in REF_FEEDBACK_CFGS:
+        position = header['cfg'] == REF_POSITION_CFG
+        speed = header['cfg'] in MOTION_CFGS
+        reversal = header['cfg'] in REVERSAL_GAINS
+        requested_ma = 20 if header['cfg'] in REF_Q20_CFGS else 0
+        expected = 60 if reversal else {REF_POSITION_CFG: 96, REF_SPEED_CFG: 300}.get(header['cfg'], requested_ma)
+        if header['ref'] != expected:
+            raise ValueError('REF reference identity')
+        if any(('speed_centi_rad_s' in p) != speed for p in points):
+            raise ValueError('REF speed field/config mismatch')
+        if any(('position_count' in p) != position for p in points):
+            raise ValueError('REF position field/config mismatch')
         if any(p.get('refmode')!='feedback_assumed_10nF' for p in points):raise ValueError('missing REF feedback fields')
         if len(points)!=header['count']:raise ValueError('REF feedback count')
+        ccr_min, ccr_max = (810, 990) if reversal else (848, 952)
         for i,p in enumerate(points):
-            if p['index']!=i or any(not 848<=p[k]<=952 for k in ('ccr_u','ccr_v','ccr_w')):raise ValueError('REF feedback ordering/CCR')
-            if not 0<p['latency']<=1004:raise ValueError('REF feedback next-UEV timing')
+            if p['index']!=i or any(not ccr_min<=p[k]<=ccr_max for k in ('ccr_u','ccr_v','ccr_w')):raise ValueError('REF feedback ordering/CCR')
             elapsed=(p['t']-header['start'])&0xffffffff
-            requested=20 if header['cfg'] in (0x40008,0x40009) else 0
-            ramp=min(elapsed/25000,1,(250000-elapsed)/25000)
-            if not 0<elapsed<250000 or abs(p['reference']-requested*max(0,ramp))>.501:raise ValueError('REF reference ramp')
-            target=(elapsed//1000+1)*1000
-            if abs(elapsed+p['latency']-target)>4:raise ValueError('REF feedback wrong UEV cycle')
+            check_ref_update(elapsed, p['latency'])
+            ramp = min(elapsed / 25000, 1, (250000 - elapsed) / 25000)
+            if not 0 < elapsed < 250000:
+                raise ValueError('REF sample outside action')
+            if speed:
+                measured = p['speed_centi_rad_s']
+                if abs(p['reference']) > 20 or (measured is None and p['reference'] != 0):
+                    raise ValueError('REF speed current limit/startup')
+                p['speed_measured_rad_s'] = measured * 0.01 if measured is not None else None
+                if position:
+                    command = p['speed_ref_mrad_s']
+                    if abs(p['position_count']) >= 256 or abs(command) > 300 or (measured is None and command != 0):
+                        raise ValueError('REF position displacement/velocity limit')
+                    p['position_error_count'] = header['ref'] - p['position_count']
+                    p['speed_target_rad_s'] = command * 0.001
+                else:
+                    p['speed_target_rad_s'] = header['ref'] * 0.001 * ramp
+            else:
+                target = reversal_reference_mA(elapsed) if reversal else requested_ma * ramp
+                if abs(p['reference'] - target) > .501:
+                    raise ValueError('REF reference ramp')
             if i and ((p['sequence']-points[i-1]['sequence'])&0xffffffff!=1 or not 990<=((p['t']-points[i-1]['t'])&0xffffffff)<=1010):raise ValueError('REF feedback sample continuity')
-        expected=20 if header['cfg'] in (0x40008,0x40009) else 0
-        if header['ref']!=expected:raise ValueError('REF requested current identity')
         plateau=[p for p in points if 100000<=((p['t']-header['start'])&0xffffffff)<225000]
         metrics=dict(platform_samples=len(plateau),platform_mean_iq_mA=sum(p['iq'] for p in plateau)/len(plateau) if plateau else None,
             platform_mean_reference_mA=sum(p['reference'] for p in plateau)/len(plateau) if plateau else None,
             platform_mean_abs_q_error_mA=sum(abs(p['iq']-p['reference']) for p in plateau)/len(plateau) if plateau else None)
-        return dict(status='FAULT' if header['fault'] else 'REF_FEEDBACK_CAPTURE',accepted=False,tracking=metrics,
+        if speed:
+            measured = [p['speed_measured_rad_s'] for p in plateau if p['speed_measured_rad_s'] is not None]
+            metrics['platform_mean_speed_rad_s'] = sum(measured) / len(measured) if measured else None
+        if position:
+            metrics['last_position_count'] = points[-1]['position_count'] if points else None
+            metrics['last_position_error_count'] = points[-1]['position_error_count'] if points else None
+        if reversal:
+            metrics = reversal_metrics(header, points)
+        mode_status = 'CURRENT_REVERSAL_CAPTURE' if reversal else {
+            REF_POSITION_CFG: 'POSITION_CAPTURE', REF_SPEED_CFG: 'SPEED_CAPTURE'
+        }.get(header['cfg'], 'REF_FEEDBACK_CAPTURE')
+        return dict(status='FAULT' if header['fault'] else mode_status,accepted=False,tracking=metrics,
                     configuration=header,points=points,first_trip=trip,refmode='feedback_assumed_10nF',kp_V_per_A=1.0 if header['cfg']==0x40009 else 0.5,
+                    ki_V_per_A_s={REF_KI300_CFG: 300, REF_KI250_CFG: 250, **REVERSAL_GAINS}.get(header['cfg'], 150),
                     absolute_current_verified=False,startup_benchmark='not_run_by_design')
     if header['fault'] or header['reason'] in (5,6):
         names={1:'raw_u',2:'raw_v',3:'inferred_w',4:'adc_endpoint',5:'sequence',6:'movement',7:'id',8:'iq',9:'q_tracking'}

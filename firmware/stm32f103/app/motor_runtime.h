@@ -25,7 +25,7 @@ typedef enum {
     MOTOR_FAULT_DEVICE = 4u,       /**< DMA/ADC 调度或驱动 nFAULT 异常。 */
     MOTOR_FAULT_FEEDBACK = 8u,     /**< 原始流断续、抽帧邮箱积压或反馈估算拒绝；锁存不自动恢复。 */
     MOTOR_FAULT_COMMUNICATION = 16u, /**< 受保护状态中的UART/帧错误，立即撤销资格/输出。 */
-    MOTOR_FAULT_EXPERIMENT = 32u, /**< 本次固定实验累计位移达到46count，非物理最大转角保证。 */
+    MOTOR_FAULT_EXPERIMENT = 32u, /**< 本次实验触发位移或电流检查，原因由详细记录区分。 */
     MOTOR_FAULT_START_WINDOW = 64u, /**< 启动事务共同低窗检查拒绝；同时保留DEVICE位。 */
     MOTOR_FAULT_START_INPUT = 128u, /**< 最终代次/输入/资格检查拒绝；同时保留DEVICE位。 */
     MOTOR_FAULT_START_TIME = 256u, /**< 最终开门前期限检查拒绝；同时保留DEVICE位。 */
@@ -39,7 +39,6 @@ typedef struct {
     uint32_t rejected_count;     /**< 被拒的无效/重复/陈旧包数。 */
     motor_sample_t sample;       /**< 最近一次收到的完整包；无效时也保留原始证据。 */
     bool has_valid_sample;      /**< 本次启动以来是否至少收到一个有效包。 */
-    bool pwm_is_permanently_blocked; /**< profile可用不等于正在输出；仍不宣称功率桥高阻关闭。 */
     sensor_offset_t estimated_offset; /**< DISABLED中完整连续帧的零偏候选整数统计。 */
     uint32_t offset_rejected_count; /**< 候选批被首个无效帧中止的次数，最多1；完整拒收总数仍见rejected_count。 */
     bool offset_is_aborted;     /**< 任一无效/重复/时序错误/故障会冻结未完成批次，不补数。 */
@@ -62,7 +61,7 @@ typedef struct {
     uint16_t raw_u, raw_v, raw_angle; /**< 原始count；失败包也保留，不冒充名义电流。 */
     bool sample_is_valid;
     bool position_is_valid;
-    bool direct_is_valid;        /**< 本轮只观察估算器就绪，不发送/验证速度精度。 */
+    bool direct_is_valid;
     bool window_is_valid;
     uint32_t feedback_overruns;
     uint32_t feedback_max_us;    /**< 反馈poll最大观测墙钟，含抢占，非WCET。 */
@@ -88,8 +87,6 @@ void motor_runtime_check_deadline(uint32_t now_us);
 void motor_runtime_poll_feedback(void);
 /** IRQ/前台幂等STOP：立即禁止调制，撤销资格/待开始，不等待回执、不清故障/采样历史。 */
 void motor_runtime_stop(void);
-/** 生产固定本地profile数量1；测试专用profile只在主机宏构建，不能进入ARM目标。 */
-unsigned motor_runtime_output_profile_count(void);
 #ifdef MOTOR_GATE_TEST_PROFILES
 /** host合成profile入口；生产函数为runtime私有，只允许本地手势调用。 */
 bool motor_runtime_arm(unsigned profile_id);
@@ -141,9 +138,6 @@ bool motor_runtime_commit_output_at(uint32_t generation, uint32_t now_us);
 bool motor_runtime_current_is_active(uint32_t generation);
 /** 提交必须仍对应最新完整原始帧，禁止前台旧计算覆盖新输入。 */
 bool motor_runtime_current_sample_matches(uint32_t generation,uint32_t sequence,uint32_t sample_us);
-/** 四点占空比标定的只读常量：按动作起始后elapsed返回该样本归属点的CCR tick。
- * 非诊断构建恒返回0；返回值是板级批准的固定序列，不随串口或采样值改变。 */
-uint16_t motor_runtime_calibration_duty(uint32_t elapsed_us);
 /** board持锁：开门事务前后核对绝对期限，不调度、不复制状态。 */
 bool motor_runtime_output_deadline_reached(uint32_t now_us);
 /** UART错误/格式/CRC/超时：仅ARMED/STARTING/ACTIVE锁存通信故障并先停。 */
