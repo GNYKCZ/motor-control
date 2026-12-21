@@ -1,0 +1,170 @@
+name: Flexible Joint MBD, SIL & STM32 PIL CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+      - 'work/**'
+  pull_request:
+    branches:
+      - main
+      - 'work/**'
+  workflow_dispatch:
+
+jobs:
+  host-c99-sil-gtest:
+    name: C99 SIL + GTest + ASan/UBSan (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libgtest-dev python3-numpy python3-scipy ${{ matrix.compiler == 'clang' && 'clang' || '' }}
+
+      - name: Configure & build C99 control_core + GTest SIL (ASan/UBSan)
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S tests/flex_joint -B build/flex-joint-sil -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DFLEX_ENABLE_SANITIZERS=ON
+          cmake --build build/flex-joint-sil --parallel
+
+      - name: Run GTest SIL & protocol regression suite
+        run: ctest --test-dir build/flex-joint-sil --output-on-failure --verbose
+
+      - name: Build clean shared library & run end-to-end binary PIL loopback
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S tests/flex_joint -B build/flex-joint-shared -G Ninja -DCMAKE_BUILD_TYPE=Release -DFLEX_BUILD_TESTS=OFF
+          cmake --build build/flex-joint-shared --target flex_joint_core_shared --parallel
+          python3 tools/flex_pil_host.py \
+            --sim-mcu-lib build/flex-joint-shared/libflex_joint_core_shared.so \
+            --out-dir build/flex-pil-sim
+
+      - name: Upload PIL dry-run report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pil-sim-report-${{ matrix.compiler }}
+          path: build/flex-pil-sim/
+
+  stm32-pil-arm-gcc:
+    name: STM32F103C8 Bare-Metal PIL Cross-Compile & Stack Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GNU Arm Embedded Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi
+
+      - name: Cross-compile STM32F103C8 PIL firmware & check Flash/RAM/Stack
+        run: |
+          arm-none-eabi-gcc --version
+          make -C firmware/stm32f103_flex_pil
+
+      - name: Verify pure-integer Q20 hot path has zero soft-float calls
+        run: |
+          python3 - <<'EOF'
+          import subprocess, sys
+          dis = subprocess.check_output(
+              ["arm-none-eabi-objdump", "-d", "build/stm32f103_flex_pil/flex_joint_ctrl.o"],
+              text=True,
+          )
+          in_fn = False
+          bad = []
+          for line in dis.splitlines():
+              if "<flex_joint_step_q20_raw>:" in line:
+                  in_fn = True
+                  continue
+              if in_fn:
+                  if line and not line.startswith(" ") and line.endswith(":"):
+                      break
+                  if "__aeabi_f" in line or "__aeabi_d" in line or "__aeabi_ldiv" in line:
+                      bad.append(line.strip())
+          if bad:
+              print("ERROR: Unexpected soft-float/div helper in flex_joint_step_q20_raw:")
+              for b in bad:
+                  print(" ", b)
+              sys.exit(1)
+          print("PASS: flex_joint_step_q20_raw verified 100% pure integer (0 soft-float/div calls).")
+          EOF
+
+      - name: Upload STM32F103 PIL build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: stm32f103-flex-pil-firmware
+          path: |
+            build/stm32f103_flex_pil/stm32f103_flex_pil.elf
+            build/stm32f103_flex_pil/stm32f103_flex_pil.hex
+            build/stm32f103_flex_pil/stm32f103_flex_pil.map
+            build/stm32f103_flex_pil/*.su
+
+  python-oracle-and-c-parity:
+    name: Python Oracle, 49-pt Mismatch Grid, Bode/Ms & C Parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Python scientific stack & build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build python3-numpy python3-scipy python3-matplotlib
+
+      - name: Build C99 shared library
+        run: |
+          cmake -S tests/flex_joint -B build/flex-joint-shared -G Ninja -DCMAKE_BUILD_TYPE=Release -DFLEX_BUILD_TESTS=OFF
+          cmake --build build/flex-joint-shared --target flex_joint_core_shared --parallel
+
+      - name: Run Python oracle, C float32/Q20 parity check, and generate plots
+        run: |
+          python3 simulation/flex_joint/python_flex_oracle.py \
+            --c-lib build/flex-joint-shared/libflex_joint_core_shared.so \
+            --out-dir build/flex-joint-upgrade
+
+      - name: Upload simulation plots & metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: flex-joint-oracle-results
+          path: build/flex-joint-upgrade/
+
+  matlab-cloud-sim:
+    name: MATLAB Cloud Verification (Public Repo)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MATLAB
+        uses: matlab-actions/setup-matlab@v2
+
+      - name: Run MATLAB flexible joint upgrade suite
+        uses: matlab-actions/run-command@v2
+        with:
+          command: addpath('simulation/flex_joint'); run_flex_joint_upgrade('build/matlab-flex-upgrade');
+
+      - name: Upload MATLAB cloud results
+        uses: actions/upload-artifact@v4
+        with:
+          name: matlab-cloud-flex-upgrade
+          path: build/matlab-flex-upgrade/
