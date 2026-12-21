@@ -1,6 +1,7 @@
 function flex_joint_ctrl_sfun(block)
 % FLEX_JOINT_CTRL_SFUN Level-2 MATLAB S-Function 实现 5 种可切换离散控制模式。
-% 无需 MEX 编译器，可直接与连续 State-Space 对象在 Simulink 中做 1 ms 离散闭环验证。
+% 无需 MEX 编译器，严格分离 Outputs（纯输出计算）与 Update（单拍状态递推），
+% 可直接与连续 State-Space 对象在 Simulink 中做 1 ms 离散闭环逐拍验证 (< 1e-6 rad)。
 % 输入端口 (5 维): [ref_rad; ref_vel_rad_s; theta_m_meas; omega_m_ideal; q_meas]
 % 输出端口 (3 维): [tau_cmd_sat_Nm; q_dot_est_rad_s; tau_d_est_Nm]
 % 离散工作状态 DWork(1) 长度 13:
@@ -28,6 +29,7 @@ block.SimStateCompliance = 'DefaultSimState';
 block.RegBlockMethod('PostPropagationSetup', @DoPostPropSetup);
 block.RegBlockMethod('InitializeConditions', @InitConditions);
 block.RegBlockMethod('Outputs', @Outputs);
+block.RegBlockMethod('Update', @Update);
 end
 
 function DoPostPropSetup(block)
@@ -47,12 +49,31 @@ function Outputs(block)
 cfg = block.DialogPrm(1).Data;
 u = block.InputPort(1).Data;
 s = block.Dwork(1).Data;
+[y, ~] = compute_step(cfg, u, s);
+block.OutputPort(1).Data = y;
+end
 
+function Update(block)
+cfg = block.DialogPrm(1).Data;
+u = block.InputPort(1).Data;
+s = block.Dwork(1).Data;
+[~, s_next] = compute_step(cfg, u, s);
+block.Dwork(1).Data = s_next;
+end
+
+function [y, s_next] = compute_step(cfg, u, s)
 ref_rad = u(1);
 ref_vel = u(2);
 ym = u(3);
 om_ideal = u(4);
 yq = u(5);
+
+if isfield(cfg, 'encQuantumMotor') && cfg.encQuantumMotor > 0
+    ym = round(ym / cfg.encQuantumMotor) * cfg.encQuantumMotor;
+end
+if isfield(cfg, 'encQuantumLoad') && cfg.encQuantumLoad > 0
+    yq = round(yq / cfg.encQuantumLoad) * cfg.encQuantumLoad;
+end
 
 Ts = cfg.sampleTime;
 N = cfg.ratio;
@@ -139,13 +160,13 @@ end
 u_sat = min(max(u_req, -Tlim), Tlim);
 
 % 移位流水线：u_pending 即将驱动下一区间 [k, k+1)，u_sat 经 Unit Delay 将在 [k+1, k+2) 生效
-s(1) = 1.0;
-s(2) = u_pending;
-s(3) = u_sat;
-s(4) = thm_h; s(5) = omm_h; s(6) = q_h; s(7) = qd_h;
-s(8) = taum_h; s(9) = r_dob; s(10) = q_prev; s(11) = tm_prev;
-s(12) = nz1; s(13) = nz2;
-block.Dwork(1).Data = s;
+s_next = zeros(13, 1);
+s_next(1) = 1.0;
+s_next(2) = u_pending;
+s_next(3) = u_sat;
+s_next(4) = thm_h; s_next(5) = omm_h; s_next(6) = q_h; s_next(7) = qd_h;
+s_next(8) = taum_h; s_next(9) = r_dob; s_next(10) = q_prev; s_next(11) = tm_prev;
+s_next(12) = nz1; s_next(13) = nz2;
 
-block.OutputPort(1).Data = [u_sat; qd_out; r_dob];
+y = [u_sat; qd_out; r_dob];
 end

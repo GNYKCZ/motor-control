@@ -133,7 +133,11 @@ simulinkMaxErrAd = NaN;
 simulinkMaxErrObs = NaN;
 hasSimulink = ~isempty(ver('simulink')) && license('test', 'Simulink');
 if hasSimulink
-    modelFile = build_flex_joint_model();
+    origFileGen = Simulink.fileGenControl('getConfig');
+    Simulink.fileGenControl('set', 'CacheFolder', outDir, 'CodeGenFolder', outDir, 'createDir', true);
+    cleanupFileGen = onCleanup(@() Simulink.fileGenControl('setConfig', 'config', origFileGen));
+
+    modelFile = build_flex_joint_model(outDir);
     [~, modelName] = fileparts(modelFile);
     load_system(modelFile);
     cleanupSlx = onCleanup(@() close_system(modelName, 0));
@@ -171,12 +175,11 @@ cfg = struct('mode', modeId, 'sampleTime', p.sampleTime, 'ratio', p.ratio, ...
     'activeDampingObs', p.activeDampingObs, 'notchB', v.notchB, 'notchA', v.notchA, ...
     'kmPos', v.kmPos, 'kmVel', v.kmVel, 'kqPos', v.kqPos, 'kqVel', v.kqVel, ...
     'aTau', v.aTau, 'aDob', v.aDob, 'jlDob', v.jlDob, 'dobLimitNm', p.dobLimitNm, ...
+    'encQuantumMotor', 0.0, 'encQuantumLoad', 0.0, ...
     'usePositionDiffForMotorSpeed', false);
 in = in.setVariable('plantA', v.plantA, 'Workspace', modelName);
 in = in.setVariable('plantB', v.plantB, 'Workspace', modelName);
 in = in.setVariable('initialState', zeros(5,1), 'Workspace', modelName);
-in = in.setVariable('encQuantumMotor', 0, 'Workspace', modelName);
-in = in.setVariable('encQuantumLoad', 0, 'Workspace', modelName);
 in = in.setVariable('ctrlCfg', cfg, 'Workspace', modelName);
 in = in.setVariable('refPosTs', timeseries(refRun.ref, t), 'Workspace', modelName);
 in = in.setVariable('refVelTs', timeseries(refRun.refVel, t), 'Workspace', modelName);
