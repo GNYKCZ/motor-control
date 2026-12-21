@@ -51,10 +51,10 @@ class FlexParams:
     notch_freq_hz: float = 6.14
     notch_zeta_z: float = 0.08
     notch_zeta_p: float = 0.30
-    kalman_motor_acc: float = 1200.0
-    kalman_load_acc: float = 70.0
-    ad_obs: float = 0.185
-    dob_cutoff_hz: float = 2.0
+    kalman_motor_acc: float = 300.0
+    kalman_load_acc: float = 120.0
+    ad_obs: float = 0.180
+    dob_cutoff_hz: float = 1.2
     dob_inertia_scale: float = 1.20
 
     @property

@@ -10,7 +10,7 @@ static void put_u16_le(uint8_t *p, uint16_t v)
 
 static uint16_t get_u16_le(const uint8_t *p)
 {
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+    return (uint16_t)((uint32_t)p[0] | (((uint32_t)p[1]) << 8));
 }
 
 static void put_u32_le(uint8_t *p, uint32_t v)
@@ -48,12 +48,12 @@ uint16_t flex_pil_crc16(const uint8_t *data, size_t len)
 {
     uint16_t crc = 0xFFFFu;
     for (size_t i = 0u; i < len; ++i) {
-        crc ^= (uint16_t)((uint16_t)data[i] << 8);
+        crc ^= (uint16_t)(((uint32_t)data[i]) << 8);
         for (unsigned bit = 0u; bit < 8u; ++bit) {
             if ((crc & 0x8000u) != 0u) {
-                crc = (uint16_t)((crc << 1) ^ 0x1021u);
+                crc = (uint16_t)((((uint32_t)crc) << 1) ^ 0x1021u);
             } else {
-                crc = (uint16_t)(crc << 1);
+                crc = (uint16_t)(((uint32_t)crc) << 1);
             }
         }
     }

@@ -6,8 +6,6 @@ SIZE    := arm-none-eabi-size
 BUILD_DIR ?= ../../build/stm32f103_flex_pil
 TARGET    := $(BUILD_DIR)/stm32f103_flex_pil
 
-CMSIS_INC := ../stm32f103/Drivers/CMSIS/Include
-DEV_INC   := ../stm32f103/Drivers/CMSIS/Device/ST/STM32F1xx/Include
 CORE_DIR  := ../../control_core
 
 CFLAGS := -mcpu=cortex-m3 -mthumb -mfloat-abi=soft \
@@ -15,7 +13,7 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -mfloat-abi=soft \
           -ffunction-sections -fdata-sections -fno-common \
           -Wall -Wextra -Werror -pedantic -fstack-usage \
           -DSTM32F103xB \
-          -Isrc -I$(CORE_DIR) -isystem $(CMSIS_INC) -isystem $(DEV_INC)
+          -Isrc -I$(CORE_DIR)
 
 ifdef PIL_UART_BAUD
 CFLAGS += -DPIL_UART_BAUD=$(PIL_UART_BAUD)u

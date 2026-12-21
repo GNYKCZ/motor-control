@@ -1,5 +1,5 @@
 #include "board_pil.h"
-#include "stm32f103xb.h"
+#include "stm32f103_regs.h"
 
 #define RX_RING_SIZE 256u
 #define RX_RING_MASK (RX_RING_SIZE - 1u)

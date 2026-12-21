@@ -16,9 +16,9 @@
 
 沿用原物理参数（`N=8, Jm=1.6e-5 kg·m², Jl=3.2e-3 kg·m², Ks=6 N·m/rad, Ds=0.006 N·m·s/rad, 40 Hz 内环, ±0.18 N·m, Ts=1 ms + 1 拍延迟`），全部参数在名义工况冻结，不在失配工况重调：
 
-- **双编码器稳态离散卡尔曼速度观测器**：分别对电机侧（$q_{\text{acc},m} = 1200\text{ rad/s}^2$）和输出侧（$q_{\text{acc},q} = 70\text{ rad/s}^2$）按 14 位编码器量化方差求解 DARE 稳态增益，实现无显著相位滞后的低噪速度估计 $(\hat{\dot{\theta}}_m, \hat{\dot{q}})$。
-- **参考速度前馈主动阻尼**：采用 $-k_d(\hat{\dot{\theta}}_m/N - \dot{q}_{\text{ref}}) - B_{\text{obs}}(\hat{\dot{q}} - \dot{q}_{\text{ref}})$（$B_{\text{obs}} = 0.185\text{ N}\cdot\text{m}\cdot\text{s}/\text{rad}$），既保留阶跃抑振能力又消除连续运动粘滞拖尾。
-- **传动刚度无关的广义动量扰动观测器（GMDOB）**：利用耦合系统总广义动量 $p = N J_m \hat{\dot{\theta}}_m + J_{l,\text{dob}} \hat{\dot{q}}$（$J_{l,\text{dob}} = 1.2 J_{l,\text{nom}}$，$Q$ 滤波器截止 $f_q = 2.0\text{ Hz}$），将未知传动刚度 $K_s$ 与内阻尼 $D_s$ 作为内力精确消去；一阶执行器状态 $\hat{\tau}_m$ 严格由**饱和后且经因果一拍对齐的真实作用力矩 $u_{\text{acting}}$** 驱动，从根源避免大阶跃饱和积分发散。
+- **双编码器稳态离散卡尔曼速度观测器**：分别对电机侧（$q_{\text{acc},m} = 300\text{ rad/s}^2$）和输出侧（$q_{\text{acc},q} = 120\text{ rad/s}^2$）按 14 位编码器量化方差求解 DARE 稳态增益，实现无显著相位滞后的低噪速度估计 $(\hat{\dot{\theta}}_m, \hat{\dot{q}})$。
+- **参考速度前馈主动阻尼**：采用 $-k_d(\hat{\dot{\theta}}_m/N - \dot{q}_{\text{ref}}) - B_{\text{obs}}(\hat{\dot{q}} - \dot{q}_{\text{ref}})$（$B_{\text{obs}} = 0.180\text{ N}\cdot\text{m}\cdot\text{s}/\text{rad}$），既保留阶跃抑振能力又消除连续运动粘滞拖尾。
+- **传动刚度无关的广义动量扰动观测器（GMDOB）**：利用耦合系统总广义动量 $p = N J_m \hat{\dot{\theta}}_m + J_{l,\text{dob}} \hat{\dot{q}}$（$J_{l,\text{dob}} = 1.2 J_{l,\text{nom}}$，$Q$ 滤波器截止 $f_q = 1.2\text{ Hz}$），将未知传动刚度 $K_s$ 与内阻尼 $D_s$ 作为内力精确消去；一阶执行器状态 $\hat{\tau}_m$ 严格由**饱和后且经因果一拍对齐的真实作用力矩 $u_{\text{acting}}$** 驱动，从根源避免大阶跃饱和积分发散。
 - **预畸变 Tustin DF2T 陷波对照（`DUAL_NOTCH`）**：对准双编码器闭环谐振峰 6.14 Hz（$\zeta_z = 0.08, \zeta_p = 0.30$）作用于外环位置误差支路，用于量化固定陷波在 $(J_l \times K_s)$ 失配下的退化边界。
 
 ## 3. 软件架构与新增模块

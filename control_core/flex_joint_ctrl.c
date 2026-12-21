@@ -114,17 +114,17 @@ void flex_joint_default_config(flex_joint_cfg_t *cfg, flex_ctrl_mode_t mode)
     cfg->kp = 5.0f;
     cfg->kd = 0.17f;
     cfg->active_damping_baseline = 0.175f;
-    cfg->active_damping_obs = 0.185f;
+    cfg->active_damping_obs = 0.180f;
     cfg->dob_limit_Nm = 0.75f * 8.0f * 0.18f; /* 1.08 N·m */
     cfg->dob_inertia_scale = 1.20f;
 
     /* 精确离线计算冻结系数（与 flex_joint_variables.m 与 python_flex_oracle.py 对齐） */
     cfg->a_tau = 0.777767679172f;  /* exp(-2*pi*40*0.001) */
-    cfg->a_dob = 0.987512256524f;  /* exp(-2*pi*2.0*0.001) */
-    cfg->km_pos = 0.971546130601f; /* 14-bit DARE Motor KF alpha */
-    cfg->km_vel = 1382.17674767f;  /* 14-bit DARE Motor KF beta [1/s] */
-    cfg->kq_pos = 0.620252492827f; /* 14-bit DARE Load KF alpha */
-    cfg->kq_vel = 294.548744188f;  /* 14-bit DARE Load KF beta [1/s] */
+    cfg->a_dob = 0.992488530788f;  /* exp(-2*pi*1.2*0.001) */
+    cfg->km_pos = 0.857209231857f; /* 14-bit DARE Motor KF alpha (q_acc=300 rad/s^2) */
+    cfg->km_vel = 774.074907030f;  /* 14-bit DARE Motor KF beta [1/s] */
+    cfg->kq_pos = 0.716132714221f; /* 14-bit DARE Load KF alpha (q_acc=120 rad/s^2) */
+    cfg->kq_vel = 436.566682239f;  /* 14-bit DARE Load KF beta [1/s] */
 
     /* 6.14 Hz 预畸变 Tustin DF2T 陷波器 (zeta_z=0.08, zeta_p=0.30) */
     cfg->notch_b[0] = 0.991611835847f;

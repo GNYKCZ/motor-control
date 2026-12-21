@@ -43,10 +43,10 @@ p.notchZetaZ = 0.08;            % 分子阻尼比（决定陷波深度）
 p.notchZetaP = 0.30;            % 分母阻尼比（决定陷波宽度）
 
 % 2) 双编码器稳态离散卡尔曼速度观测器 + 广义动量扰动观测器 (GMDOB) + 主动阻尼
-p.kalmanMotorAccStd = 1200.0;   % 电机轴过程加速度标准差 [rad/s^2]
-p.kalmanLoadAccStd = 70.0;      % 输出轴过程加速度标准差 [rad/s^2]
-p.activeDampingObs = 0.185;     % 输出侧主动阻尼增益 [N*m*s/rad]
-p.dobCutoffHz = 2.0;            % GMDOB 一阶 Q 滤波器截止频率 [Hz]
+p.kalmanMotorAccStd = 300.0;    % 电机轴过程加速度标准差 [rad/s^2]
+p.kalmanLoadAccStd = 120.0;     % 输出轴过程加速度标准差 [rad/s^2]
+p.activeDampingObs = 0.180;     % 输出侧主动阻尼增益 [N*m*s/rad]
+p.dobCutoffHz = 1.2;            % GMDOB 一阶 Q 滤波器截止频率 [Hz]
 p.dobInertiaScale = 1.20;       % GMDOB 稳健名义惯量系数 (防止低惯量失配正反馈)
 p.dobLimitNm = 0.75 * p.ratio * p.motorTorqueLimit; % 输出侧扰动补偿限幅 [N*m]
 p.slewLimitNmPerTick = 0.0;     % 默认关闭斜率限幅（测试安全限幅时可单独启用）
