@@ -77,7 +77,8 @@ static bool config_is_valid(const flex_joint_cfg_t *cfg)
     if (cfg == NULL) {
         return false;
     }
-    if ((int)cfg->mode < (int)FLEX_MODE_MOTOR_PD || (int)cfg->mode > (int)FLEX_MODE_DUAL_OBS_AD_DOB) {
+    unsigned int mode_val = (unsigned int)cfg->mode;
+    if (mode_val > (unsigned int)FLEX_MODE_DUAL_OBS_AD_DOB) {
         return false;
     }
     if (!isfinite(cfg->sample_time_s) || cfg->sample_time_s <= 0.0f ||
